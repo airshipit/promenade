@@ -20,6 +20,8 @@ KUBEADM_CFG_ANNOTATION="last-applied-kubeadm-cfg-sha256"
 KUBELET_CFG_ANNOTATION="last-applied-kubelet-cfg-sha256"
 # set while the anchor keeps the node drained to restart kubelet
 KUBELET_RESTART_ANNOTATION="kubelet-restarting"
+# set from the install of the runtime till its restart
+CRI_RESTART_ANNOTATION="cri-restart-required"
 # annotation which is used by kubeadm binary
 CRI_SOCKET_ANNOTATION="kubeadm.alpha.kubernetes.io/cri-socket"
 
@@ -27,14 +29,14 @@ CRI_SOCKET_ANNOTATION="kubeadm.alpha.kubernetes.io/cri-socket"
 #!needs: NODE_INFO_ANNOTATIONS
 # prints the state of the node from the API, node_info_field reads its fields
 node_info_load() {
-  kubectl get node "$NODE_NAME" -o jsonpath="{.metadata.annotations.$KUBEADM_CFG_ANNOTATION}|{.metadata.annotations.$KUBELET_CFG_ANNOTATION}|{.metadata.annotations.$CRI_SOCKET_ANNOTATION}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.$KUBELET_RESTART_ANNOTATION}"
+  kubectl get node "$NODE_NAME" -o jsonpath="{.metadata.annotations.$KUBEADM_CFG_ANNOTATION}|{.metadata.annotations.$KUBELET_CFG_ANNOTATION}|{.metadata.annotations.$CRI_SOCKET_ANNOTATION}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.$KUBELET_RESTART_ANNOTATION}|{.metadata.annotations.$CRI_RESTART_ANNOTATION}"
 }
 
 #!define: node_info_field
 # prints the field $2 of the state of the node $1 from node_info_load
 node_info_field() {
-  local kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting
-  IFS='|' read -r kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting <<< "$1"
+  local kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart
+  IFS='|' read -r kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart <<< "$1"
   case "$2" in
     kubeadm_applied) echo "${kubeadm_applied}" ;;
     kubelet_applied) echo "${kubelet_applied}" ;;
@@ -42,6 +44,7 @@ node_info_field() {
     kubelet_version) echo "${kubelet_version}" ;;
     etcd) echo "${etcd}" ;;
     kubelet_restarting) echo "${kubelet_restarting}" ;;
+    cri_restart) echo "${cri_restart}" ;;
     *) echo "node_info_field: unknown field $2" >&2; exit 1 ;;
   esac
 }
@@ -57,6 +60,7 @@ node_info_update() {
     kubelet_applied) annotation="$KUBELET_CFG_ANNOTATION" ;;
     cri_socket) annotation="$CRI_SOCKET_ANNOTATION" ;;
     kubelet_restarting) annotation="$KUBELET_RESTART_ANNOTATION" ;;
+    cri_restart) annotation="$CRI_RESTART_ANNOTATION" ;;
     *) echo "node_info_update: the field $1 isn't written by the reconcile" >&2; exit 1 ;;
   esac
   if [ -n "$2" ]; then
@@ -72,50 +76,81 @@ node_info_update() {
 # the node may not be registered yet. Then it only warns, since the reconcile
 # applies the configurations again and writes the field itself
 node_info_update_wait() {
-  local n=1
+  # a deadline, not a count: kubectl itself takes seconds without the API
+  local end=$((SECONDS + 300))
   until node_info_update "$@"; do
-    if [ "$n" -ge 150 ]; then
+    if [ "${SECONDS}" -ge "${end}" ]; then
       echo "WARNING: $1 of the node isn't written, the reconcile applies the configurations again" >&2
       return 0
     fi
-    n=$((n + 1))
     sleep 2
   done
 }
 
-#!define: kubelet_restart_by_job
-#!needs: node_info_update, apiserver_wait_ready
-# restarts kubelet by a job, draining the node around it if
-# anchor.reconcile.kubelet_drain is set. Then waits for kubelet to report the
-# node, checks its version and on a control plane node waits for the static
-# pods
-kubelet_restart_by_job() {
-  local was_ready restarted heartbeat i version job_name
-  was_ready=$(kubectl get node "${NODE_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+#!define: service_restart_by_job
+# restarts the systemd service $1 of the node by a job and waits for its new
+# process: the reconcile runs in a chroot without the bus of systemd, the job
+# schedules the restart in the namespaces of the host. The process is the one
+# named as the service (kubelet, crio, containerd)
+service_restart_by_job() {
+  local service="$1" job_name pid end
+  pid=$(pidof "${service%.service}" || true)
+  # heredoc will take care of ${NODE_NAME}, ${service} and etc
+  job_name=$(kubectl create -n "${NAMESPACE}" -f - -o name <<EOF_DATA
+{{ tuple $envAll "templates/phases/modules/reconcile/_job-service-restart.yaml" $envAll | include "kubeadm.bundle.patched_template" }}
+EOF_DATA
+)
+  kubectl wait -n "${NAMESPACE}" --for=condition=complete "${job_name}" --timeout=600s
+  # a restart of the runtime may remove the container of this pass too, the
+  # next pass goes on then
+  end=$((SECONDS + 300))
+  until [ -n "$(pidof "${service%.service}" || true)" ] && [ "$(pidof "${service%.service}" || true)" != "${pid}" ]; do
+    if [ "${SECONDS}" -ge "${end}" ]; then
+      echo "${service} didn't restart"
+      exit 1
+    fi
+    sleep 2
+  done
+}
+
+#!define: node_drain
+#!needs: node_info_update
+# drains the node if anchor.reconcile.kubelet_drain is set. kubelet_restarting
+# marks a drain of the reconcile: a pass that dies in it (e.g. a runtime
+# upgrade removed its container) leaves it for the next one to uncordon
+node_drain() {
   node_info_update kubelet_restarting true
 {{- if $envAll.Values.anchor.reconcile.kubelet_drain }}
-  kubectl drain "${NODE_NAME}" --pod-selector '!kubelet-restart' --ignore-daemonsets --delete-emptydir-data
+  kubectl drain "${NODE_NAME}" --pod-selector '!service-restart' --ignore-daemonsets --delete-emptydir-data
 {{- end }}
+}
+
+#!define: node_uncordon
+#!needs: node_info_update
+# uncordons the node drained by node_drain
+node_uncordon() {
+{{- if $envAll.Values.anchor.reconcile.kubelet_drain }}
+  kubectl uncordon "${NODE_NAME}"
+{{- end }}
+  node_info_update kubelet_restarting ""
+}
+
+#!define: kubelet_restart_by_job
+#!needs: apiserver_wait_ready, service_restart_by_job
+# restarts kubelet by a job, then waits for kubelet to report the node, checks
+# its version and on a control plane node waits for the static pods
+kubelet_restart_by_job() {
+  local was_ready restarted heartbeat i version
+  was_ready=$(kubectl get node "${NODE_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
 
   # the heartbeat is compared with the clock of the node, kubelet sets it by
   # the same clock. The heartbeat has seconds only, so the restart waits a
   # second to give the restarted kubelet a later one
   restarted=$(date -u +%FT%TZ)
   sleep 1
-  # heredoc will take care of ${NODE_NAME} and etc
-  job_name=$(kubectl create -n "${NAMESPACE}" -f - -o name <<EOF_DATA
-{{ tuple $envAll "templates/phases/modules/reconcile/_job-kubelet-restart.yaml" $envAll | include "kubeadm.bundle.patched_template" }}
-EOF_DATA
-)
-
-  kubectl wait -n "${NAMESPACE}" --for=condition=complete $job_name --timeout=600s
+  service_restart_by_job kubelet.service
   # a new kubelet restarts the static pods of the control plane
   apiserver_wait_ready
-
-{{- if $envAll.Values.anchor.reconcile.kubelet_drain }}
-  kubectl uncordon "${NODE_NAME}"
-{{- end }}
-  node_info_update kubelet_restarting ""
 
   # the restarted kubelet updates the heartbeat of the node conditions, the
   # lease is renewed in between too
@@ -326,8 +361,13 @@ wait_apiservers_upgraded() {
   local target endpoints endpoint versions
   target=$(echo "${1#v}" | cut -d . -f 1-2)
   while true; do
-    endpoints=$(kubectl get pods -n kube-system -l component=kube-apiserver \
-      -o jsonpath='{range .items[*]}{.metadata.annotations.kubeadm\.kubernetes\.io/kube-apiserver\.advertise-address\.endpoint}{"\n"}{end}')
+    # the API is away while the apiservers restart
+    if ! endpoints=$(kubectl get pods -n kube-system -l component=kube-apiserver \
+        -o jsonpath='{range .items[*]}{.metadata.annotations.kubeadm\.kubernetes\.io/kube-apiserver\.advertise-address\.endpoint}{"\n"}{end}'); then
+      echo "waiting for the apiservers to be upgraded to $target: the API isn't available"
+      sleep 30
+      continue
+    fi
     # major.minor of each apiserver, 0 for one that doesn't answer while it
     # restarts. Its certificate may lack the IP of the node, so the name of the
     # service is used
@@ -352,14 +392,15 @@ static_pod_flag() {
 
 #!define: static_pods_stop
 # stops the static pods of the given control plane components (default: all
-# of them), kubelet starts them again, e.g. with new certificates
+# of them and kube-vip, which reads admin.conf only at the start), kubelet
+# starts them again, e.g. with new certificates
 static_pods_stop() {
   local component pods pod
   if [ "${NODE_ROLE}" != "master" ]; then
     echo "not a control plane node"
     return 0
   fi
-  [ $# -gt 0 ] || set -- kube-apiserver kube-controller-manager kube-scheduler etcd
+  [ $# -gt 0 ] || set -- kube-apiserver kube-controller-manager kube-scheduler etcd kube-vip
   for component in "$@"; do
     # not in the for list: errexit doesn't see a failure there
     pods=$(crictl pods -q --namespace kube-system --label "component=${component}")

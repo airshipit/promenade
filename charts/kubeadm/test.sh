@@ -344,7 +344,7 @@ rootfs_clean
 export NODE_IP="172.29.0.139"
 export NODE_NAME="test-node-0"
 rootfs_new
-run_phase_runner "" -- -- vip_sync haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553"
+run_phase_runner "" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553"
 
 assert_logged "systemd-modules-load"           "Kernel modules loaded"
 assert_logged "sysctl --system"                 "Network sysctl applied"
@@ -389,7 +389,7 @@ rootfs_clean
 export NODE_IP="172.29.0.144"
 export NODE_NAME="test-node-1"
 rootfs_new
-run_phase_runner "" -- -- vip_sync haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run join --control-plane --discovery-token abcdef.1234567890abcdef --discovery-token-ca-cert-hash sha256:1234..cdef 127.0.0.1:6553
+run_phase_runner "" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run join --control-plane --discovery-token abcdef.1234567890abcdef --discovery-token-ca-cert-hash sha256:1234..cdef 127.0.0.1:6553
 
 assert_logged "systemd-modules-load"           "Kernel modules loaded"
 assert_logged "sysctl --system"                 "Network sysctl applied"
@@ -424,6 +424,33 @@ assert_content_matches "${haproxy_cfg}" "server s172.29.0.144 172.29.0.144:6443 
 assert_content_matches "${haproxy_cfg}" "server s172.29.0.149 172.29.0.149:6443 check port 6443" \
                        "HAProxy cfg contains backend node .149"
 rootfs_clean
+
+# kube_vip: the static pod on a control plane node, nothing on a worker, no
+# haproxy on either
+kube_vip=(
+  --set kubeconfig.controlPlaneEndpoint=10.248.0.10:6443
+)
+rootfs_new
+run_phase_runner "" "${kube_vip[@]}" -- -- vip_setup kube_vip '10.248.0.10|brvxlan' -- kubeadm_run init
+kube_vip_pod="${ROOTFS}/etc/kubernetes/manifests/kube-vip.yaml"
+assert_file_exists "${kube_vip_pod}"
+assert_content_matches "${kube_vip_pod}" 'value: 10.248.0.10$' "kube-vip pod has the address"
+assert_content_matches "${kube_vip_pod}" 'value: brvxlan$' "kube-vip pod has the interface"
+assert_content_matches "${kube_vip_pod}" 'value: "6443"' "kube-vip pod has the port of the control plane endpoint"
+assert_content_matches "${kube_vip_pod}" 'type: File' "kube-vip waits for admin.conf"
+assert_file_absent "${ROOTFS}/etc/kubernetes/manifests/haproxy.yaml"
+assert_file_absent "${ROOTFS}/etc/kubernetes/kubeadm/addons/haproxy.cfg"
+assert_vip_file kube_vip '10.248.0.10|brvxlan'
+rootfs_clean
+
+export NODE_ROLE="worker"
+rootfs_new
+run_phase_runner "" "${kube_vip[@]}" -- -- vip_setup kube_vip '10.248.0.10|brvxlan' -- kubeadm_run join
+assert_file_absent "${ROOTFS}/etc/kubernetes/manifests/kube-vip.yaml"
+assert_file_absent "${ROOTFS}/etc/kubernetes/manifests/haproxy.yaml"
+assert_vip_file kube_vip '10.248.0.10|brvxlan'
+unset NODE_ROLE
+rootfs_clean
 #################
 # CA certs
 uc0_ca=(
@@ -433,7 +460,7 @@ uc0_ca=(
 export NODE_IP="172.29.0.139"
 export NODE_NAME="test-node-0"
 rootfs_new
-run_phase_runner "" "${uc0_ca[@]}" -- -- vip_sync haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553" --skip-phases certs/ca
+run_phase_runner "" "${uc0_ca[@]}" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553" --skip-phases certs/ca
 assert_file_exists "${ROOTFS}/etc/systemd/system/kubelet.service"
 assert_file_exists "${ROOTFS}/etc/default/kubelet"
 assert_file_exists "${ROOTFS}/etc/kubernetes/pki/ca.key"
@@ -472,7 +499,7 @@ uc1_ca=(
 export NODE_IP="172.29.0.139"
 export NODE_NAME="test-node-0"
 rootfs_new
-run_phase_runner "" "${uc1_ca[@]}" -- -- vip_sync haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553" --skip-phases certs/ca
+run_phase_runner "" "${uc1_ca[@]}" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553" --skip-phases certs/ca
 assert_file_exists "${ROOTFS}/etc/systemd/system/kubelet.service"
 assert_file_exists "${ROOTFS}/etc/default/kubelet"
 assert_file_exists "${ROOTFS}/etc/kubernetes/pki/ca.key"
@@ -1028,7 +1055,7 @@ patches_check "job: images.pull_policy" patches_eq "${patches_dir}/job.yaml" \
   '.spec.template.spec.containers[0].imagePullPolicy' IfNotPresent
 # the static pod is in the archive of the files of all the nodes
 "${YQ:-yq}" 'select(.kind == "Secret" and .metadata.name == "kubeadm-service-fs-all") | .data["all.tar"]' "${patches_dir}/rendered.yaml" \
-  | base64 -d | tar -xO -f - _manifests/haproxy.yaml > "${patches_dir}/haproxy.yaml"
+  | base64 -d | tar -xO -f - _haproxy/haproxy.yaml > "${patches_dir}/haproxy.yaml"
 patches_check "haproxy: the annotation is added" patches_eq "${patches_dir}/haproxy.yaml" \
   '.metadata.annotations["test-annotation"]' test-value
 patches_check "haproxy: the container stays" patches_eq "${patches_dir}/haproxy.yaml" \

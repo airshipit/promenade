@@ -163,10 +163,15 @@ binaries:
       #!needs: binary_arch, binary_download
       # installs CRI-O from its static bundle: crio, conmon, the OCI runtimes,
       # crictl and the systemd unit. The CNI plugins of the bundle go to
-      # /opt/cni/bin too
+      # /opt/cni/bin too. Returns 0 also when it is installed but another
+      # version runs
       binary_cri_sync_rc() {
-        local version={{ .Values.binaries.cri.version | quote }} arch url sum dir
-        crio --version 2>/dev/null | grep -qw "${version#v}" && return 1
+        local version={{ .Values.binaries.cri.version | quote }} arch url sum dir running
+        if crio --version 2>/dev/null | grep -qw "${version#v}"; then
+          running=$(crictl version 2>/dev/null | awk '/RuntimeVersion/ { print $2 }')
+          [ -n "${running}" ] && [ "${running}" != "${version#v}" ] && return 0
+          return 1
+        fi
         arch=$(binary_arch) || exit 1
         url={{ tpl .Values.binaries.cri.url . | quote }}
         sum=$(curl -fsSL --retry 5 "${url}.sha256sum" | cut -d ' ' -f 1) || exit 1
@@ -178,7 +183,12 @@ binaries:
         modprobe overlay
         systemctl daemon-reload
         systemctl enable crio
+        # changed
+        return 0
       }
+  # crictl of the CRI-O bundle (binaries.cri)
+  crictl:
+    version: ""
   # etcdutl and etcdctl of the etcd of the cluster (etcd_restore)
   etcd:
     version: v3.6.8

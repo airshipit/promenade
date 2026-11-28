@@ -98,4 +98,8 @@ if kubectl -n default get configmap etcd-restore-after; then
   exit 1
 fi
 kubectl -n default delete configmap etcd-restore-before
+# the rejoins move the VIP and restart the control plane: wait until all the
+# nodes and the static pods of the control plane are ready again
+kubectl wait --for=condition=Ready node --all --timeout=600s
+kubectl -n "${NAMESPACE}" wait --for=condition=Ready pod -l tier=control-plane --timeout=300s
 kubectl get nodes -o wide

@@ -90,6 +90,39 @@ binaries:
         fi
         return 1
       }
+  crictl:
+    # crictl of this cri-tools release, which the reconcile uses (the static
+    # pods), a tpl string: the release of the Kubernetes minor version. Empty
+    # when the runtime brings its own (e.g. the CRI-O bundle), then the one on
+    # the node is used
+    version: '{{ with (.Values.cluster_config).kubernetesVersion }}{{ regexFind "^v[0-9]+[.][0-9]+" . }}.0{{ end }}'
+    # a tpl string with ${version} and ${arch} substituted on the node
+    url: "https://github.com/kubernetes-sigs/cri-tools/releases/download/${version}/crictl-${version}-linux-${arch}.tar.gz"
+    # binary_crictl_sync_rc installs crictl
+    sync: |
+      #!define: binary_crictl_sync_rc
+      #!needs: binary_arch, binary_download, binary_replace_rc
+      # installs crictl of binaries.crictl.version, checked against the
+      # <url>.sha256 of the release
+      binary_crictl_sync_rc() {
+        local version={{ tpl .Values.binaries.crictl.version . | quote }} arch url tmp
+        if [ -z "${version}" ]; then
+          echo "WARNING: crictl isn't managed (binaries.crictl.version is empty), the one on the node is used" >&2
+          return 1
+        fi
+        if "${ROOTFS}{{ .Values.binaries.install_dir }}/crictl" --version 2> /dev/null | grep -qw "${version}"; then
+          return 1
+        fi
+        arch=$(binary_arch) || exit 1
+        url={{ tpl .Values.binaries.crictl.url . | quote }}
+        tmp=$(mktemp -d) || exit 1
+        binary_download "${tmp}/crictl.tar.gz" "${url}"
+        tar -xzf "${tmp}/crictl.tar.gz" -C "${tmp}" crictl || exit 1
+        mkdir -p "${ROOTFS}{{ .Values.binaries.install_dir }}" || exit 1
+        binary_replace_rc "${tmp}/crictl" crictl || { rm -rf "${tmp}"; return 1; }
+        rm -rf "${tmp}"
+        echo "crictl is installed from ${url}"
+      }
   etcd:
     # etcdutl and etcdctl of this etcd release, without it the ones on the node
     # are used
@@ -190,9 +223,9 @@ certs:
 
 # the node checks (check_run) and helm test
 checks:
-  # attempts of the api and certs checks 2 seconds apart, about 5 minutes as
-  # the kubeadm timeouts, because on a joining node kubelet pulls the images
-  # and starts the haproxy static pod first
+  # the api and certs checks retry 2 seconds apart for attempts times 2
+  # seconds, 5 minutes as the kubeadm timeouts, because on a joining node
+  # kubelet pulls the images and starts the static pod of the VIP first
   attempts: 150
   # helm test (manifests.helm_test) runs a pod on a control plane node that
   # waits for the anchors and checks the cluster through the API
@@ -404,18 +437,22 @@ haproxy:
       - option redispatch
 
 vip:
-  # the implementations of the VIP, see the vip module
+  # the implementations of the VIP the scripts support, see the vip module:
+  # haproxy (on every node) and kube_vip (on the control plane nodes). Keep the
+  # one the nodes use for smaller scripts
   modules:
     - haproxy
+    - kube_vip
   # the implementation of the VIP of the node and its argument, a tpl string.
-  # The arguments of the vip_sync phase replace them, and the node keeps the
+  # The arguments of the vip_setup phase replace them, and the node keeps the
   # ones it was bootstrapped with. For haproxy the argument is
-  # "<bind>|<apiserver>,<apiserver>,..."
+  # "<bind>|<apiserver>,<apiserver>,...", for kube_vip "<address>|<interface>"
+  # with kubeconfig.controlPlaneEndpoint "<address>:<apiserver port>"
   init_argname: haproxy
   # init_val: "*:6553|172.29.0.139:6443,172.29.0.144:6443"
   # the permissions of the files of the module, see fs.permissions
   permissions:
-    # /etc/kubernetes/manifests/*, the haproxy static pod
+    # /etc/kubernetes/manifests/*, the static pod of the VIP
     "manifests":
       owner: "root:root"
       mode: "0600"
@@ -460,6 +497,11 @@ anchor:
   reconcile:
     # seconds between the checks of the chart configuration
     period: 15
+    # the job restarting kubelet or the runtime schedules the restart this many
+    # seconds later, so that kubelet reports the job done before:
+    # the restart of the runtime may remove all the containers of the node
+    # (CRI-O on a minor upgrade)
+    service_restart_delay: 5
     # the directory of the files of the reconcile, such as its script, service
     # account and state, mounted in the pod only
     host_dir: /var/lib/kubeadm-reconcile
@@ -468,8 +510,9 @@ anchor:
     # the CAs. false is the way out of a wrong guard
     ca_guard: true
     # the anchor becomes ready only after the node checks pass. They check that
-    # the VIP follows the apiservers and that the apiserver, etcd and kubelet
-    # serve the certificates of their files
+    # the VIP follows the apiservers, that the apiserver, etcd and kubelet
+    # serve the certificates of their files and that the API shows the static
+    # pods of the node as they run, ready
     checks: true
     # on the nodes bootstrapped with the haproxy VIP the reconcile loop keeps
     # its config and static pod in sync with the control plane endpoints.
@@ -483,13 +526,15 @@ anchor:
     kube_cgroup: false
     # installs the runtime with binary_cri_sync_rc
     cri_install: false
-    # restarts the runtime when binary_cri_sync_rc or cri.fsgroup changed it
+    # restarts the runtime when binary_cri_sync_rc or cri.fsgroup changed it,
+    # then kubelet, in the drain of kubelet_drain
     cri_restart: false
     # kubelet is restarted when its files, its configuration or its binary
     # changed. A job restarts it, the job can be patched with
-    # bundle.tpl."templates/phases/modules/reconcile/_job-kubelet-restart.yaml.patch"
+    # bundle.tpl."templates/phases/modules/reconcile/_job-service-restart.yaml.patch"
     kubelet_restart: true
-    # the node is drained before the kubelet restart and uncordoned after it
+    # the node is drained before the restart of kubelet (and the runtime) and
+    # uncordoned after it
     kubelet_drain: true
 
 phase_runner:
@@ -524,7 +569,7 @@ phase_runner:
       - kubeadm_sync
       # the VIP of the control plane endpoint, the arguments "<implementation>
       # <argument>" replace vip.init_argname and vip.init_val
-      - vip_sync
+      - vip_setup
       # swap, the kernel modules and sysctl
       - os_setup
       # the container runtime, restarted if it is changed
@@ -604,8 +649,10 @@ images:
     # only starts the reconcile script on the host: needs a shell with mount,
     # chroot and tar, and nsenter (kubelet restart job); multi-arch
     anchor: docker.io/library/busybox:1.37
-    haproxy: docker.io/library/haproxy:3.4.7
     pause: registry.k8s.io/pause:3.10
+    # static pods only:
+    haproxy: docker.io/library/haproxy:3.4.7
+    kube_vip: ghcr.io/kube-vip/kube-vip:v1.3.2
   pull_policy: "IfNotPresent"
 
 # manifests gates

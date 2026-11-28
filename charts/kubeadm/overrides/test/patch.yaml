@@ -20,12 +20,12 @@ bundle:
       metadata:
         annotations:
           test-annotation: test-value
-    "templates/phases/modules/reconcile/_job-kubelet-restart.yaml.patch": |
+    "templates/phases/modules/reconcile/_job-service-restart.yaml.patch": |
       spec:
         template:
           spec:
             containers:
-              - name: kubelet-restart
+              - name: service-restart
                 securityContext:
                   appArmorProfile:
                     type: RuntimeDefault

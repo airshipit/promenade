@@ -13,8 +13,10 @@
 # 5 node gates of the kubeadm chart over the ssh orchestration of the chart
 # (charts/kubeadm/overrides/reference/orchestration-ssh-<kubeadm_orchestration>.yaml:
 # ca, the CAs only in the values, or full, the full PKI, the values of the
-# cluster too; kubeadm_cni: calico or cilium), no other Airship components
-# involved. The steps for the CAs only:
+# cluster too; kubeadm_cni: calico or cilium; kubeadm_vip: haproxy or
+# kube_vip on kubeadm_vip_arg), no other Airship components involved. The
+# steps are spread over the jobs: fault injection with ca and haproxy, the
+# VIP failover and the restore with kube_vip. The steps:
 #   1. the primary node gets ssh to all the nodes (itself included), the
 #      nodes of the orchestration are generated from the job variables
 #   2. day 0: the ssh-bootstrap.sh tool of the chart bootstraps all the nodes
@@ -26,17 +28,19 @@
 #      etcd member of a control plane node removed, its anchor joins it again,
 #      smoke tests. The most fragile step first, the steps after it run on the
 #      recovered cluster
-#   5. the control plane lost (the CA orchestration only): all the control
+#   5. kube_vip: the static pod of the VIP leader taken away, another control
+#      plane node takes the VIP, smoke tests
+#   6. the control plane lost (the CA orchestration only): all the control
 #      plane nodes reset after an etcd snapshot, ssh-bootstrap.sh --restore of
 #      the chart bootstraps them again with the etcd of the snapshot, the
 #      workers reconnect, smoke tests
-#   6. abrupt rotation of the CAs: the ssh-rebootstrap.sh tool of the chart
+#   7. abrupt rotation of the CAs: the ssh-rebootstrap.sh tool of the chart
 #      puts new CAs on all the nodes (kubeadm generates the rest again, the
 #      workers go through the TLS bootstrap of kubelet again), the chart in the
 #      cluster gets them, smoke tests. Then once more with the apiservers
 #      stopped (the API is down), then the nodes held out of day 0
 #      (join_after_rotation) join with the new CA, smoke tests
-#   7. day 2 with the new CAs: a reconfiguration and an upgrade to the next
+#   8. day 2 with the new CAs: a reconfiguration and an upgrade to the next
 #      Kubernetes minor version by the anchors, smoke tests after each of them
 ---
 - hosts: primary
@@ -63,8 +67,16 @@
 
 - hosts: primary
   any_errors_fatal: true
+  vars:
+    # kube_vip: the values of the VIP, on top of the reference orchestration
+    # (haproxy), go with the nodes to every rendering of the chart
+    kubeadm_vip_values: >-
+      {{ {} if (kubeadm_vip | default('haproxy')) != 'kube_vip' else {
+           'vip': {'init_argname': 'kube_vip', 'init_val': kubeadm_vip_arg},
+           'kubeconfig': {'controlPlaneEndpoint': (kubeadm_vip_arg.split('|') | first) ~ ':6443'}} }}
   environment:
     ORCHESTRATION: "{{ kubeadm_orchestration | default('ca') }}"
+    VIP: "{{ kubeadm_vip | default('haproxy') }}"
     VALUES: "./charts/kubeadm/overrides/reference/orchestration-ssh-{{ kubeadm_orchestration | default('ca') }}.yaml"
     KUBEADM_BEFORE_CNI: "{{ kubeadm_before_cni | default(false) | bool | lower }}"
     CNI: "{{ kubeadm_cni | default('calico') }}"
@@ -80,13 +92,13 @@
     - name: Generate the nodes of the gate
       copy:
         dest: "{{ ansible_env.HOME }}/kubeadm-gate/nodes-all.yaml"
-        content: "{{ {'nodes': kubeadm_nodes} | to_nice_yaml }}"
+        content: "{{ {'nodes': kubeadm_nodes} | combine(kubeadm_vip_values) | to_nice_yaml }}"
         mode: "0600"
 
     - name: Generate the nodes of day 0 (nodes.yaml), the ones joining after the rotation (join_after_rotation) left out
       copy:
         dest: "{{ ansible_env.HOME }}/kubeadm-gate/nodes.yaml"
-        content: "{{ {'nodes': kubeadm_nodes | rejectattr('join_after_rotation', 'defined') | list} | to_nice_yaml }}"
+        content: "{{ {'nodes': kubeadm_nodes | rejectattr('join_after_rotation', 'defined') | list} | combine(kubeadm_vip_values) | to_nice_yaml }}"
         mode: "0600"
 
     - name: Bootstrap all the nodes over ssh
@@ -108,6 +120,7 @@
         executable: /bin/bash
 
     - name: Fault injection (not a user scenario), the etcd member of a control plane node removed, the anchor joins it again, test the cluster
+      when: (kubeadm_orchestration | default('ca')) == 'ca' and (kubeadm_vip | default('haproxy')) == 'haproxy'
       shell: |
         set -xe;
         ./tools/deployment/kubeadm-ssh/045-fault-etcd-member-removed.sh
@@ -116,8 +129,18 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
+    - name: Move the VIP to another control plane node, test the cluster
+      when: (kubeadm_vip | default('haproxy')) == 'kube_vip'
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/046-vip-failover.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
     - name: Lose the control plane, restore it from an etcd snapshot over ssh, test the cluster
-      when: (kubeadm_orchestration | default('ca')) == 'ca'
+      when: (kubeadm_orchestration | default('ca')) == 'ca' and (kubeadm_vip | default('haproxy')) == 'kube_vip'
       shell: |
         set -xe;
         ./tools/deployment/kubeadm-ssh/047-ssh-etcd-restore.sh

@@ -99,7 +99,8 @@ cluster_config:
 binaries:
   # kubeadm, kubelet and kubectl as by default
   cri:
-    # containerd, runc and crictl of the upstream releases, tpl strings with
+    # containerd and runc of the upstream releases (crictl is the one of the
+    # chart, binaries.crictl), tpl strings with
     # ${arch} substituted on the node. The configuration of containerd is the
     # chart default (cri.fsgroup)
     containerd:
@@ -109,14 +110,12 @@ binaries:
     # the release: runc.${arch} and runc.sha256sum
     runc:
       url: "https://github.com/opencontainers/runc/releases/download/v1.5.2"
-    crictl:
-      url: "https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.36.0/crictl-v1.36.0-linux-${arch}.tar.gz"
-    # containerd, runc, the systemd unit and crictl from the upstream releases
+    # containerd, runc and the systemd unit from the upstream releases
     sync: |
       #!define: binary_cri_sync_rc
       #!needs: binary_arch, binary_download
-      # installs containerd, runc, the systemd unit and crictl from the upstream
-      # releases. The rebootstrap stops the static pods with crictl
+      # installs containerd, runc and the systemd unit from the upstream
+      # releases, and the endpoint of crictl
       binary_cri_sync_rc() {
         local version={{ .Values.binaries.cri.containerd.version | quote }} arch url sum dir
         containerd --version 2>/dev/null | grep -qw "${version}" && return 1
@@ -132,13 +131,12 @@ binaries:
         install -m 0755 "${dir}/runc" /usr/local/sbin/runc || exit 1
         curl -fsSL --retry 5 -o /etc/systemd/system/containerd.service \
           {{ tpl .Values.binaries.cri.containerd.service_url . | quote }} || exit 1
-        url={{ tpl .Values.binaries.cri.crictl.url . | quote }}
-        binary_download "${dir}/crictl.tar.gz" "${url}"
-        tar -xzf "${dir}/crictl.tar.gz" -C /usr/local/bin crictl || exit 1
         rm -rf "${dir}"
         echo "runtime-endpoint: unix:///run/containerd/containerd.sock" > /etc/crictl.yaml
         systemctl daemon-reload
         systemctl enable containerd
+        # changed
+        return 0
       }
 
 anchor:

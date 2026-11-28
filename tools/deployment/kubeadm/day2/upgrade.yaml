@@ -2,3 +2,8 @@
 # binaries of the nodes follow it (binaries.url of the chart).
 cluster_config:
   kubernetesVersion: v1.37.0
+# CRI-O follows the minor version (binaries.cri of orchestration-ssh-ca.yaml,
+# installed and restarted by the anchors); containerd of the full one ignores it
+binaries:
+  cri:
+    version: v1.37.4

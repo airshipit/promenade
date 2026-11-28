@@ -8,7 +8,6 @@
 #!needs: apiserver_wait_ready
 #!needs: binaries_sync_rc
 #!needs: certs_sync
-#!needs: cri_restart
 #!needs: cri_sync_rc
 #!needs: kubeadm_action
 #!needs: kubeadm_action_required_rc
@@ -19,10 +18,13 @@
 #!needs: kubeconfig_sync
 #!needs: kubelet_mark_applied
 #!needs: kubelet_restart_by_job
+#!needs: node_drain
+#!needs: node_uncordon
 #!needs: kubelet_sync_rc
 #!needs: node_info_field
 #!needs: node_info_load
 #!needs: node_info_update
+#!needs: service_restart_by_job
 #!needs: wait_apiservers_upgraded
 #!needs: reconcile_wait_rebootstrap
 # applies the chart to the node, upgrading Kubernetes on it when the version
@@ -32,6 +34,7 @@ reconcile() {
   local node_info
   local cri_restart_required=false
   local kubelet_restart_required=false
+  local node_drained=false
   local kubeadm_action_required=false
   local apiserver_files_before
   local tmp_dir rc
@@ -49,7 +52,7 @@ reconcile() {
   certs_ca_guard #!needs: certs_ca_guard
 {{- end }}
 
-  binaries_sync_rc kubeadm kubectl || true
+  binaries_sync_rc kubeadm kubectl crictl || true
 
   # read previously stored node state and annotations
   node_info=$(node_info_load)
@@ -87,10 +90,13 @@ reconcile() {
   binary_cri_sync_rc && cri_restart_required={{ $envAll.Values.anchor.reconcile.cri_restart }} #!needs: binary_cri_sync_rc
 {{- end }}
 
+  # the runtime restarts with kubelet below, in the same drain. The node keeps
+  # the need of the restart: a pass that dies before it leaves it to the next
   cri_sync_rc && cri_restart_required={{ $envAll.Values.anchor.reconcile.cri_restart }}
-
   if [[ $cri_restart_required == true ]]; then
-    cri_restart
+    node_info_update cri_restart true
+  elif [[ -n $(node_info_field "$node_info" cri_restart) ]]; then
+    cri_restart_required=true
   fi
 
   kubeconfig_sync
@@ -160,10 +166,10 @@ reconcile() {
   [[ $(node_info_field "$node_info" kubelet_version) != $target_k8s_version ]] && kubelet_restart_required=true
 {{- end }}
 
-  # the anchor was restarted while the node was drained, e.g. because the new
-  # kubelet restarted its containers. Restarting kubelet again uncordons the
-  # node
-  [[ -n $(node_info_field "$node_info" kubelet_restarting) ]] && kubelet_restart_required=true
+  # the anchor was restarted while a pass drained the node, e.g. because the new
+  # kubelet or a runtime upgrade removed its container: the restart below
+  # uncordons the node
+  [[ -n $(node_info_field "$node_info" kubelet_restarting) ]] && node_drained=true
 
   kubeadm_action_required_rc "$node_info" && kubeadm_action_required=true
   if [[ $kubeadm_action_required == true ]]; then
@@ -174,9 +180,20 @@ reconcile() {
     node_info=$(node_info_load)
   fi
 
-  if [[ $kubelet_restart_required == true ]]; then
-    kubelet_restart_by_job
-    kubelet_mark_applied
+  # the runtime and kubelet restart in one drain
+  if [[ $cri_restart_required == true || $kubelet_restart_required == true || $node_drained == true ]]; then
+    node_drain
+    if [[ $cri_restart_required == true ]]; then
+      service_restart_by_job {{ $envAll.Values.cri.service | quote }}
+      # the static pods of the control plane restart with the runtime
+      apiserver_wait_ready
+      node_info_update cri_restart ""
+    fi
+    if [[ $kubelet_restart_required == true ]]; then
+      kubelet_restart_by_job
+      kubelet_mark_applied
+    fi
+    node_uncordon
     node_info=$(node_info_load)
   fi
 
@@ -184,9 +201,15 @@ reconcile() {
   airship_migration_cleanup #!needs: airship_migration_cleanup
 {{- end }}
 
+{{- if $envAll.Values.anchor.reconcile.vip }}
+  # the VIP of the node, after the kubeadm action: e.g. kube-vip takes the
+  # admin.conf renewed by kubeadm upgrade
+  vip_sync #!needs: vip_sync
+{{- end }}
+
 {{- if $envAll.Values.anchor.reconcile.checks }}
   # the anchor becomes ready only if the node checks pass
-  check_run{{ if $envAll.Values.anchor.reconcile.vip }} vip_check{{ end }} certs_check #!needs: check_run, certs_check{{ if $envAll.Values.anchor.reconcile.vip }}, vip_check{{ end }}
+  check_run{{ if $envAll.Values.anchor.reconcile.vip }} vip_check{{ end }} certs_check check_static_pods #!needs: check_run, certs_check, check_static_pods{{ if $envAll.Values.anchor.reconcile.vip }}, vip_check{{ end }}
 {{- end }}
 
   # the anchor is ready

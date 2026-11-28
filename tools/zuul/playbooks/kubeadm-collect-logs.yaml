@@ -35,11 +35,13 @@
         # the IDs of the sandboxes and containers in the logs of the phases
         crictl pods > "{{ logs_dir }}/system/crictl-pods.txt" 2>&1 || true
         crictl ps -a > "{{ logs_dir }}/system/crictl-ps.txt" 2>&1 || true
+        # the logs of the containers, the static pods too (e.g. the VIP)
+        cp -r /var/log/pods "{{ logs_dir }}/system/pods" 2>/dev/null || true
         # every start of an anchor container writes its own log of the
         # reconcile on the host, it outlives the restarts and the pods
         mkdir -p "{{ logs_dir }}/system/reconcile"
         cp /var/log/kubeadm_output_*.log "{{ logs_dir }}/system/reconcile/" 2>/dev/null || true
-        chmod -R a+r "{{ logs_dir }}/system/reconcile"
+        chmod -R a+rX "{{ logs_dir }}/system/reconcile" "{{ logs_dir }}/system/pods" 2>/dev/null || true
       args:
         executable: /bin/bash
       ignore_errors: true

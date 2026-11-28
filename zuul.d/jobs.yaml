@@ -141,7 +141,7 @@
       gate_scripts_relative_path: ../../airship/treasuremap
 
 - job:
-    name: airship-promenade-kubeadm-ssh-ca-5nodes
+    name: airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
     description: |
       Build a 5 node Kubernetes cluster (3 control plane nodes with stacked
       etcd, 2 workers) on bare nodes over ssh from the primary node by the
@@ -159,11 +159,10 @@
       (the API is down as with an expired CA), and a worker held out of day 0
       joins with the new CA. Then a configuration change and an upgrade
       to the next Kubernetes minor version are applied by the anchor with the
-      new CAs. Smoke tests after each step. At the end a fault injection (not a
-      user scenario): the etcd member of a control plane node is removed, its
-      anchor joins it again. Then the control plane is lost: all the control
-      plane nodes are reset after an etcd snapshot and bootstrapped again with
-      the etcd of the snapshot, the workers reconnect.
+      new CAs. Smoke tests after each step. Before the rotations a fault
+      injection (not a user scenario): the etcd member of a control plane node
+      is removed, its anchor joins it again. The restore of a lost control
+      plane is in airship-promenade-kubeadm-ssh-kubevip-ca-5nodes.
     voting: true
     timeout: 7200
     nodeset: airship-promenade-5nodes-noble
@@ -205,18 +204,37 @@
       kubeadm_orchestration: ca
 
 - job:
-    name: airship-promenade-kubeadm-ssh-full-5nodes
-    parent: airship-promenade-kubeadm-ssh-ca-5nodes
+    name: airship-promenade-kubeadm-ssh-haproxy-full-5nodes
+    parent: airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
     description: |
-      The 5 node cluster of airship-promenade-kubeadm-ssh-ca-5nodes with the
-      full PKI in the values (overrides/reference/orchestration-ssh-full.yaml,
-      gen-pki-full.sh): kubeadm doesn't generate certificates, the workers
-      don't run kubeadm. The same steps but the restore from the etcd
-      snapshot, the rotations put a new full PKI.
+      The 5 node cluster of airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
+      with the full PKI in the values
+      (overrides/reference/orchestration-ssh-full.yaml, gen-pki-full.sh):
+      kubeadm doesn't generate certificates, the workers don't run kubeadm.
+      The same steps but the fault injection, the rotations put a new full
+      PKI.
       containerd and Cilium, the Kubernetes binaries of the chart defaults.
     vars:
       kubeadm_orchestration: full
       kubeadm_cni: cilium
+
+- job:
+    name: airship-promenade-kubeadm-ssh-kubevip-ca-5nodes
+    parent: airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
+    description: |
+      The 5 node cluster of airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
+      with kube-vip instead of haproxy: a static pod on the control plane nodes,
+      the leader announces the VIP of the control plane endpoint by ARP on the
+      overlay network, the workers reach the apiservers through it. The same
+      steps but the fault injection, plus the VIP moved to another control
+      plane node (the static pod of the leader taken away) and the loss of the
+      control plane: all the control plane nodes are reset after an etcd
+      snapshot and bootstrapped again with the etcd of the snapshot, the
+      workers reconnect. Day 2 upgrades kube-vip too.
+    vars:
+      kubeadm_vip: kube_vip
+      # a free address of the overlay network and its bridge (deploy-env)
+      kubeadm_vip_arg: "10.248.0.10|brvxlan"
 
 - job:
     name: airship-promenade-chart-build-gate

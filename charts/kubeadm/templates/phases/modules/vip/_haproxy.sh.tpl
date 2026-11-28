@@ -8,35 +8,27 @@
      bundle.tpl."templates/phases/modules/vip/_pod-haproxy.yaml.patch"
      (strategic merge patch) */}}
 {{- $staticPod := tuple $envAll "templates/phases/modules/vip/_pod-haproxy.yaml" $envAll (tuple $envAll $mainDict) | include "kubeadm.bundle.patched_template" -}}
-{{- $_ := set $allNodes "_manifests/haproxy.yaml" (dict "content" $staticPod "dest_path" "etc/kubernetes/manifests/haproxy.yaml" "file_mode" 0600 ) -}}
+{{- $_ := set $allNodes "_haproxy/haproxy.yaml" (dict "content" $staticPod "dest_path" "etc/kubernetes/manifests/haproxy.yaml" "file_mode" 0600 ) -}}
 
-{{/* the argument (vip_sync haproxy <arg>, vip.init_val):
+{{/* the argument (vip_setup haproxy <arg>, vip.init_val):
      "<bind>|<apiserver>,<apiserver>,...", e.g.
      "*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443" */}}
 
-#!define: vip_config_sync
+#!define: vip_haproxy_sync
 #!needs: ensure_dir, group_dir_sync
 {{- $manifestDirMode := tuple $envAll "/etc/kubernetes/manifests" | include "kubeadm.fs.dir_mode" }}
 {{- $manifestDirOwner := tuple $envAll "/etc/kubernetes/manifests" | include "kubeadm.fs.dir_owner" }}
 {{- $manifestMode := tuple $envAll "vip" "manifests" | include "kubeadm.fs.file_mode" }}
 {{- $manifestOwner := tuple $envAll "vip" "manifests" | include "kubeadm.fs.file_owner" }}
-# syncs the haproxy static pod
-vip_config_sync() {
-  local kubernetes_dir="/etc/kubernetes"
-
-  ensure_dir "${ROOTFS}${kubernetes_dir}/manifests" "{{ $manifestDirMode }}" "{{ $manifestDirOwner }}"
-  group_dir_sync "${ROOTFS}" "_manifests" "${kubernetes_dir}/manifests" "${NODE_ROLE}" false "{{ $manifestMode }}" "{{ $manifestOwner }}"
-}
-
-#!define: vip_haproxy_sync
-#!needs: vip_config_sync, vip_arg
 {{- $haproxyHeader := (tuple $envAll "templates/phases/modules/vip/_haproxy.cfg.header.tpl" | include "kubeadm.bundle.template") }}
+# syncs the haproxy static pod and its config of the argument $1
 vip_haproxy_sync() {
-  local arg=$vip_arg
+  local arg="$1"
 
-  vip_config_sync
+  ensure_dir "${ROOTFS}/etc/kubernetes/manifests" "{{ $manifestDirMode }}" "{{ $manifestDirOwner }}"
+  group_dir_sync "${ROOTFS}" "_haproxy" "/etc/kubernetes/manifests" "${NODE_ROLE}" false "{{ $manifestMode }}" "{{ $manifestOwner }}"
 
-  echo "vip_arg=$arg"
+  echo "vip(haproxy) argument: $arg"
   if [[ -n "$arg" ]]; then
     # VIP and the rest
     IFS='|' read -r VIP RAW_IPS <<< "$arg"
@@ -92,13 +84,13 @@ EOF_TEMPLATE_DATA
 }
 
 #!define: vip_haproxy_reconcile
-#!needs: vip_arg, vip_haproxy_sync
-# syncs haproxy with the bind and the backends of vip_arg plus all the
+#!needs: vip_haproxy_sync
+# syncs haproxy with the bind and the backends of the argument $1 plus all the
 # apiservers of the kubernetes endpointslices, ready or not. haproxy health
 # checks pick the live ones, so the list doesn't flap while the control plane
 # restarts. Keeps the current config if the API isn't available
 vip_haproxy_reconcile() {
-  local init_arg="${vip_arg}"
+  local init_arg="$1"
   local bind init_backends service_endpoints backends
 
   IFS='|' read -r bind init_backends <<< "$init_arg"
@@ -121,6 +113,5 @@ vip_haproxy_reconcile() {
     return 1
   fi
 
-  vip_arg="${bind}|${backends}"
-  vip_haproxy_sync
+  vip_haproxy_sync "${bind}|${backends}"
 }

@@ -1,0 +1,90 @@
+{{/*
+Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{/* the env of `kube-vip manifest pod --arp --controlplane --leaderElection`
+     of kube-vip v1.3.2. ${VIP_ADDRESS} and ${VIP_INTERFACE} are
+     replaced on the node by vip_kube_vip_sync */}}
+{{- $envAll := . -}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-vip
+  namespace: kube-system
+  labels:
+{{ tuple $envAll "kube-vip" "kube-vip" | include "kubeadm.labels" | indent 4 }}
+spec:
+  hostNetwork: true
+  # kube-vip reaches the local apiserver as "kubernetes" (a name of the
+  # apiserver certificate), so it doesn't need the VIP itself
+  hostAliases:
+    - ip: 127.0.0.1
+      hostnames:
+        - kubernetes
+  containers:
+    - name: kube-vip
+      image: {{ $envAll.Values.images.tags.kube_vip }}
+      imagePullPolicy: {{ $envAll.Values.images.pull_policy }}
+      args:
+        - manager
+      env:
+        - name: vip_arp
+          value: "true"
+        # the port of the local apiserver and of the VIP
+        - name: port
+          value: "{{ splitList ":" $envAll.Values.kubeconfig.controlPlaneEndpoint | last }}"
+        - name: vip_nodename
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: vip_interface
+          value: "${VIP_INTERFACE}"
+        - name: cp_enable
+          value: "true"
+        - name: cp_namespace
+          value: kube-system
+        - name: vip_leaderelection
+          value: "true"
+        - name: vip_leasename
+          value: plndr-cp-lock
+        - name: vip_leaseduration
+          value: "5"
+        - name: vip_renewdeadline
+          value: "3"
+        - name: vip_retryperiod
+          value: "1"
+        # not the legacy vip_address, which needs vip_subnet: kube-vip derives
+        # the subnet of address itself (/32, /128)
+        - name: address
+          value: "${VIP_ADDRESS}"
+        - name: prometheus_server
+          value: ":2112"
+      securityContext:
+        capabilities:
+          add:
+            - NET_ADMIN
+            - NET_RAW
+          drop:
+            - ALL
+      volumeMounts:
+        - name: kubeconfig
+          mountPath: /etc/kubernetes/admin.conf
+  volumes:
+    # kubeadm init and join write admin.conf after the pod is put: with the
+    # type File kubelet waits for it instead of creating a directory there
+    - name: kubeconfig
+      hostPath:
+        path: /etc/kubernetes/admin.conf
+        type: File

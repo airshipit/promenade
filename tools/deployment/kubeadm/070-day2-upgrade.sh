@@ -14,7 +14,8 @@
 # Day 2 upgrade to the next Kubernetes minor version: change the version in
 # the chart values, regenerate and apply the catalog, and
 # check that the anchor upgrades the control plane (kubeadm upgrade node),
-# the addons and the kubelets.
+# the addons, the kubelets and CRI-O (binaries.cri.version, the containerd of
+# the full orchestration doesn't follow the minor version).
 
 set -ex
 
@@ -23,6 +24,9 @@ set -ex
 
 VERSION=$(python3 -c \
   'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["cluster_config"]["kubernetesVersion"])' \
+  "${DAY2_DIR}/upgrade.yaml")
+CRIO_VERSION=$(python3 -c \
+  'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["binaries"]["cri"]["version"])' \
   "${DAY2_DIR}/upgrade.yaml")
 
 # day 2 changes accumulate as in a site catalog
@@ -39,11 +43,15 @@ image_tags() {
 upgraded() {
   [[ "$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.kubeletVersion}{"\n"}{end}' | sort -u)" \
     == "${VERSION}" ]] || return 1
-  local component
+  local component runtimes
   for component in kube-apiserver kube-controller-manager kube-scheduler kube-proxy; do
     [[ "$(image_tags "component=${component}")" == "${VERSION}" ]] || \
       [[ "$(image_tags "k8s-app=${component}")" == "${VERSION}" ]] || return 1
   done
+  runtimes=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.containerRuntimeVersion}{"\n"}{end}' | sort -u)
+  case "${runtimes}" in
+    cri-o://*) [[ "${runtimes}" == "cri-o://${CRIO_VERSION#v}" ]] || return 1 ;;
+  esac
 }
 
 END=$(($(date +%s) + UPGRADE_TIMEOUT))

@@ -14,23 +14,25 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{/* the job kubelet_restart_by_job creates to restart kubelet.
+{{/* the job service_restart_by_job creates to restart the systemd service
+     ${service} of the node (kubelet, the container runtime) by a transient
+     systemd timer: the reconcile runs in a chroot without the bus of systemd.
      NOTE: it can be patched with
-     bundle.tpl."templates/phases/modules/reconcile/_job-kubelet-restart.yaml.patch"
+     bundle.tpl."templates/phases/modules/reconcile/_job-service-restart.yaml.patch"
      (strategic merge patch) */}}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: kubelet-restart-$NODE_NAME-
+  generateName: service-restart-$NODE_NAME-
   labels:
-    "kubelet-restart": "true"
+    "service-restart": "true"
 spec:
   ttlSecondsAfterFinished: 60
   template:
     metadata:
       labels:
-        "kubelet-restart": "true"
+        "service-restart": "true"
     spec:
       restartPolicy: Never
       serviceAccountName: {{ .Values.anchor.service_account }}
@@ -41,7 +43,7 @@ spec:
       hostIPC: true
       nodeName: $NODE_NAME
       containers:
-        - name: kubelet-restart
+        - name: service-restart
           image: {{ .Values.images.tags.anchor }}
           imagePullPolicy: {{ .Values.images.pull_policy }}
           resources:
@@ -70,12 +72,9 @@ spec:
 
               echo "perform daemon-reload"
               systemctl daemon-reload
-{{- if .Values.anchor.reconcile.kubelet_restart }}
-              echo "restarting kubelet service"
-              systemctl restart kubelet.service
-{{- end }}
-              while ! systemctl is-active --quiet kubelet.service; do
-                sleep 5
-              done
+              # deferred, after the job is reported done
+              # (anchor.reconcile.service_restart_delay)
+              echo "restarting ${service} in {{ .Values.anchor.reconcile.service_restart_delay }}"
+              systemd-run --collect --on-active={{ .Values.anchor.reconcile.service_restart_delay }} systemctl restart ${service}
 
               exit 0

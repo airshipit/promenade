@@ -39,18 +39,15 @@ Pipe the script into `bash -s -- <arguments>`, e.g. `bash -s -- -- kubeadm_run j
 - **`gen-pki.sh`:** generates the CAs as a values override (`--set manifests.secret_tools=true`).
 - **`helm test kubeadm --logs`:** checks the whole cluster; render with `--skip-tests` for `kubectl apply`.
 - **`ssh-bootstrap.sh --restore <snapshot>`:** bootstraps a lost control plane again from an etcd snapshot.
-- **VIP:** haproxy on every node, a day 0 decision; switching it later is a migration.
+- **crictl:** the reconcile uses it (the static pods of the node). The scripts install the one of the Kubernetes minor version (`binaries.crictl`); when the runtime brings its own (e.g. the CRI-O bundle), set `binaries.crictl.version` empty, then `crictl` must be in the PATH of the nodes and reach the runtime (`/etc/crictl.yaml`).
+- **VIP:** haproxy on every node, or kube-vip on the control plane nodes with `-- vip_setup kube_vip '<address>|<interface>'` (`vip.modules` lists the implementations the scripts carry), the control plane endpoint `<address>:<apiserver port>`. kube-vip announces the address by ARP; for BGP patch its env with `bundle.tpl."templates/phases/modules/vip/_pod-kube-vip.yaml.patch"` (`vip_arp: "false"`, `bgp_enable`, `bgp_as`, `bgp_peers`, `bgp_routerinterface`...), not tested by the gates. A day 0 decision; switching it later is a migration.
 
 ## Roadmap
 
 The project is under development. Below is the planned roadmap and feature wishlist (subject to iteration).
 
 ### Next, in this order
-#### 1. kube-vip
-A new phase (a test of the linking too).
-
-- **External control plane VIP (`kube-vip`):** a different task than the node-local balancer: a floating VIP for clients outside the cluster (admin kubeconfigs, a parent cluster, Armada), as a static pod on control plane nodes.
-#### 2. Phase validation, addon patching
+#### 1. Phase validation, addon patching
 - **Phase Validation & Cross-Alignment:** Validate CLI arguments against `kubeadm` phase configurations to warn if parameters contradict each other across phases.
 - **Addon Patching References:** Provide standard patterns and examples for patching core add-ons (`kube-proxy`, `CoreDNS`) directly via `kubeadm` phase overrides.
 

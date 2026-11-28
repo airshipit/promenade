@@ -20,12 +20,12 @@ check_result() {
 }
 
 #!define: check_attempts
-# runs "$@" until it succeeds, up to checks.attempts times 2 seconds apart
+# runs "$@" until it succeeds, 2 seconds apart for up to checks.attempts times
+# 2 seconds: a deadline, so slow attempts don't stretch it
 check_attempts() {
-  local n=1
+  local end=$((SECONDS + {{ mul 2 ($envAll.Values.checks.attempts | int) }}))
   until "$@"; do
-    [ "$n" -ge {{ $envAll.Values.checks.attempts | int }} ] && return 1
-    n=$((n + 1))
+    [ "${SECONDS}" -ge "${end}" ] && return 1
     sleep 2
   done
 }
@@ -46,6 +46,37 @@ check_api() {
   else
     check_result FAIL api "${url}: not live"
   fi
+  return 0
+}
+
+#!define: check_static_pods
+#!needs: check_attempts, check_result
+
+# 0 if the mirror pod $1 of kube-system in the API is the one of its ready
+# sandbox on the node (kubernetes.io/config.mirror is the uid of the sandbox,
+# the hash of the manifest), isn't being deleted and is ready
+_check_mirror_pod() {
+  local uid mirror ready deleting
+  uid=$(crictl pods --name "^$1\$" --namespace kube-system --state ready -o yaml | sed -n 's/^ *uid: *//p' | head -n 1)
+  read -r mirror ready deleting <<< "$(kubectl -n kube-system get pod "$1" \
+    -o jsonpath='{.metadata.annotations.kubernetes\.io/config\.mirror} {.status.conditions[?(@.type=="Ready")].status} {.metadata.deletionTimestamp}' 2> /dev/null)"
+  [ -n "${uid}" ] && [ "${mirror}" = "${uid}" ] && [ "${ready}" = True ] && [ -z "${deleting}" ]
+}
+
+# checks that the API shows the static pods of the node as they run, e.g.
+# after a restore from a snapshot with the mirror pods of the old ones. A pod
+# is named as its manifest, as the ones of kubeadm and the VIP
+check_static_pods() {
+  local manifest pod
+  for manifest in "${ROOTFS}"/etc/kubernetes/manifests/*.yaml; do
+    [ -f "${manifest}" ] || continue
+    pod="$(basename "${manifest}" .yaml)-${NODE_NAME}"
+    if check_attempts _check_mirror_pod "${pod}"; then
+      check_result OK static-pods "${pod}"
+    else
+      check_result FAIL static-pods "${pod}: the mirror pod isn't the one running on the node or isn't ready"
+    fi
+  done
   return 0
 }
 

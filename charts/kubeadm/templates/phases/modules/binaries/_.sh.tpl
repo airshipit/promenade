@@ -8,6 +8,8 @@
 
 {{ tpl $envAll.Values.binaries.cri.sync $envAll }}
 
+{{ tpl $envAll.Values.binaries.crictl.sync $envAll }}
+
 {{ tpl $envAll.Values.binaries.etcd.sync $envAll }}
 
 #!define: binary_arch
@@ -42,14 +44,17 @@ binary_replace_rc() {
 }
 
 #!define: binaries_sync_rc
-#!needs: binary_kubernetes_sync_rc
-# syncs the binaries given as arguments (default: kubeadm, kubectl and
-# kubelet). Returns 0 if any of them was changed and 1 if not
+#!needs: binary_kubernetes_sync_rc, binary_crictl_sync_rc
+# syncs the binaries given as arguments (default: kubeadm, kubectl, kubelet and
+# crictl). Returns 0 if any of them was changed and 1 if not
 binaries_sync_rc() {
   local name changed=1
-  [ $# -gt 0 ] || set -- kubeadm kubectl kubelet
+  [ $# -gt 0 ] || set -- kubeadm kubectl kubelet crictl
   for name in "$@"; do
-    binary_kubernetes_sync_rc "$name" && changed=0
+    case "${name}" in
+      crictl) binary_crictl_sync_rc && changed=0 ;;
+      *) binary_kubernetes_sync_rc "$name" && changed=0 ;;
+    esac
   done
   return $changed
 }

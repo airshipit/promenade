@@ -9,44 +9,57 @@
 
 # The VIP of the control plane endpoint. An implementation of vip.modules is
 # _<module>.sh.tpl, it defines vip_<module>_sync and vip_<module>_reconcile,
-# which vip_sync and vip_reconcile call.
-
-#!define: vip_arg
-# the implementation of the VIP and its argument, from vip.init_argname and
-# vip.init_val unless vip_sync gets others
-vip_argname="{{ $envAll.Values.vip.init_argname | default "" }}"
-vip_arg="{{ tpl ($envAll.Values.vip.init_val | default "") $envAll }}"
+# which vip_sync and vip_reconcile call with the argument of the node.
+# vip_setup saves the implementation of the node and its argument to VIP_FILE,
+# the others read them from there.
 
 #!define: VIP_FILE
 # the implementation and the argument of the VIP the node was bootstrapped with
 VIP_FILE="${ROOTFS}/etc/kubernetes/kubeadm/addons/vip"
 
 #!define: vip_save
-#!needs: ensure_dir, vip_arg, VIP_FILE
+#!needs: ensure_dir, VIP_FILE
 {{- $addonsDirMode := tuple $envAll "/etc/kubernetes/kubeadm/addons" | include "kubeadm.fs.dir_mode" }}
 {{- $addonsDirOwner := tuple $envAll "/etc/kubernetes/kubeadm/addons" | include "kubeadm.fs.dir_owner" }}
-# saves vip_argname and vip_arg to VIP_FILE
+# saves the implementation $1 and its argument $2 to VIP_FILE
 vip_save() {
   ensure_dir "${VIP_FILE%/*}" "{{ $addonsDirMode }}" "{{ $addonsDirOwner }}"
-  printf '%s\n%s\n' "${vip_argname}" "${vip_arg}" > "${VIP_FILE}"
+  printf '%s\n%s\n' "$1" "$2" > "${VIP_FILE}"
+}
+
+#!define: vip_setup
+#!needs: vip_save, vip_sync
+# saves the VIP of the node to VIP_FILE and syncs it, a VIP with an empty
+# argument isn't saved. The arguments "<implementation> <argument>" replace
+# vip.init_argname and vip.init_val
+vip_setup() {
+  local argname="{{ $envAll.Values.vip.init_argname | default "" }}"
+  local arg="{{ tpl ($envAll.Values.vip.init_val | default "") $envAll }}"
+  [ $# -eq 0 ] || { argname="$1"; arg="${2:-}"; }
+  case " {{ join " " $envAll.Values.vip.modules }} " in
+    *" ${argname} "*) ;;
+    *) echo "unknown VIP implementation '${argname}' (vip.modules: {{ join " " $envAll.Values.vip.modules }})" >&2; return 1 ;;
+  esac
+  [ -z "${arg}" ] || vip_save "${argname}" "${arg}"
+  vip_sync
 }
 
 #!define: vip_sync
-#!needs: vip_save
+#!needs: VIP_FILE, vip_configured
 {{- range $module := $envAll.Values.vip.modules }}
 #!needs: vip_{{ $module }}_sync
 {{- end }}
-# syncs the VIP of the implementation vip_argname and saves it to VIP_FILE,
-# a VIP with an empty argument isn't saved. The arguments
-# "<implementation> <argument>" replace the ones of the values
+# syncs the VIP the node was bootstrapped with, nothing if it has none: the
+# static pod and its config, see the implementation
 vip_sync() {
-  [ $# -eq 0 ] || { vip_argname="$1"; vip_arg="${2:-}"; }
-  [ -z "${vip_arg}" ] || vip_save
-  case "${vip_argname}" in
+  local argname arg
+  vip_configured > /dev/null || return 0
+  { read -r argname; read -r arg; } < "${VIP_FILE}" || true
+  case "${argname}" in
 {{- range $module := $envAll.Values.vip.modules }}
-    {{ $module }}) vip_{{ $module }}_sync ;;
+    {{ $module }}) vip_{{ $module }}_sync "${arg}" ;;
 {{- end }}
-    *) echo "unknown VIP implementation '${vip_argname}' (vip.modules: {{ join " " $envAll.Values.vip.modules }})" >&2; return 1 ;;
+    *) echo "the node was bootstrapped with the VIP '${argname}', not in vip.modules ({{ join " " $envAll.Values.vip.modules }})" >&2; return 1 ;;
   esac
 }
 
@@ -55,32 +68,32 @@ vip_sync() {
 # prints the implementation of the VIP the node was bootstrapped with, fails if
 # it has none
 vip_configured() {
-  local argname=""
+  local argname="{{ $envAll.Values.vip.init_argname | default "" }}"
+  local arg="{{ tpl ($envAll.Values.vip.init_val | default "") $envAll }}"
   # a node bootstrapped before VIP_FILE existed gets the VIP of the values, an
   # empty one isn't saved so the values can set it later
   if [ ! -f "${VIP_FILE}" ]; then
-    [ -n "${vip_argname}" ] && [ -n "${vip_arg}" ] || return 1
-    vip_save
+    [ -n "${argname}" ] && [ -n "${arg}" ] || return 1
+    vip_save "${argname}" "${arg}"
   fi
   read -r argname < "${VIP_FILE}" || true
   [ -n "${argname}" ] && echo "${argname}"
 }
 
 #!define: vip_reconcile
-#!needs: VIP_FILE, vip_arg, vip_configured
+#!needs: VIP_FILE, vip_configured
 {{- range $module := $envAll.Values.vip.modules }}
 #!needs: vip_{{ $module }}_reconcile
 {{- end }}
 # keeps the VIP the node was bootstrapped with in sync with the control plane
-# endpoints, nothing if it has none. The implementation gets the arguments of
-# VIP_FILE in vip_argname and vip_arg
+# endpoints, nothing if it has none
 vip_reconcile() {
-  local argname
-  argname=$(vip_configured) || return 0
-  { read -r vip_argname; read -r vip_arg; } < "${VIP_FILE}" || true
+  local argname arg
+  vip_configured > /dev/null || return 0
+  { read -r argname; read -r arg; } < "${VIP_FILE}" || true
   case "${argname}" in
 {{- range $module := $envAll.Values.vip.modules }}
-    {{ $module }}) vip_{{ $module }}_reconcile ;;
+    {{ $module }}) vip_{{ $module }}_reconcile "${arg}" ;;
 {{- end }}
     *) echo "the node was bootstrapped with the VIP '${argname}', not in vip.modules ({{ join " " $envAll.Values.vip.modules }})" >&2; return 1 ;;
   esac

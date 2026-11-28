@@ -69,7 +69,8 @@ test -s "${WORK_DIR}/ssh-rebootstrap.sh"
 
 CA_BEFORE=$(sudo sha256sum /etc/kubernetes/pki/ca.crt | cut -d ' ' -f 1)
 
-# kubelet stopped first: it doesn't start the apiservers again
+# kubelet stopped first: it doesn't start the apiservers again. The default RPC
+# timeout of crictl is 2s, stopping a sandbox takes longer
 if [ "${API_DOWN}" = "true" ]; then
   for ip in $(python3 -c '
 import sys, yaml
@@ -77,7 +78,7 @@ for node in yaml.safe_load(open(sys.argv[1]))["nodes"]:
     if node["role"] == "control-plane":
         print(node["ip"])' "${NODES}"); do
     ${SSH} "${ip}" 'sudo systemctl stop kubelet &&
-      sudo crictl stopp $(sudo crictl pods -q --namespace kube-system --label component=kube-apiserver)'
+      sudo crictl --timeout 60s stopp $(sudo crictl pods -q --namespace kube-system --label component=kube-apiserver)'
   done
   if kubectl get --raw /livez --request-timeout=10s; then
     echo "the API is still up" >&2

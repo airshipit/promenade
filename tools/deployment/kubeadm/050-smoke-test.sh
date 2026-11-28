@@ -56,7 +56,9 @@ kubectl get pods -A -o wide
 # certificates of the apiservers are served through the VIP as well
 python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["certs"]["ca"]["crt"], end="")' \
   "${WORK_DIR}/pki-values.yaml" > "${WORK_DIR}/ca.crt"
-kubectl get --raw /livez --server https://127.0.0.1:6553 --certificate-authority "${WORK_DIR}/ca.crt"
+# the VIP: the control plane endpoint of the kubeconfig of the gate
+kubectl get --raw /livez --certificate-authority "${WORK_DIR}/ca.crt" \
+  --server "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
 while read -r _ ip role; do
   [[ "${role}" == "control-plane" ]] || continue
   kubectl get --raw /livez --server "https://${ip}:6443" --certificate-authority "${WORK_DIR}/ca.crt"
