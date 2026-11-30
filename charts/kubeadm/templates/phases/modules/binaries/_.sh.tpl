@@ -18,6 +18,8 @@ binary_arch() {
   case "$(uname -m)" in
     x86_64) echo amd64 ;;
     aarch64) echo arm64 ;;
+    ppc64le) echo ppc64le ;;
+    s390x) echo s390x ;;
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
   esac
 }

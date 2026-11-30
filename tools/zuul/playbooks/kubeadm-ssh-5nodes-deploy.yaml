@@ -102,9 +102,20 @@
         mode: "0600"
 
     - name: Bootstrap all the nodes over ssh
+      when: not (kubeadm_readme_check | default(false) | bool)
       shell: |
         set -xe;
         ./tools/deployment/kubeadm-ssh/030-ssh-bootstrap.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    # README CHECK: the Quick Start of the chart README instead
+    - name: Bootstrap all the nodes by the Quick Start of the chart README
+      when: kubeadm_readme_check | default(false) | bool
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/030-readme-quick-start.sh
       args:
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
