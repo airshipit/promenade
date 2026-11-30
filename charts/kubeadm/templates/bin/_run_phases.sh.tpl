@@ -56,21 +56,21 @@ echo Called with $# args: $@
 # not empty if the script was generated for one node, i.e. there are per-node
 # files
 expected_node_name="{{ $nodename }}"
-if [ -n "$expected_node_name" ]; then
-  [ "$NODE_NAME" != "$expected_node_name" ] && echo "WARNING: Config for $expected_node_name is getting applied to $NODE_NAME"
+if [ -n "${expected_node_name}" ]; then
+  [ "${NODE_NAME}" != "${expected_node_name}" ] && echo "WARNING: Config for ${expected_node_name} is getting applied to ${NODE_NAME}"
 fi
 # unpacks the files of the chart to /run/kubeadm, where the reconcile has them
 # too
 ensure_fs() {
-  local teepath="" # for debug
+  local teepath=/dev/null # for debug
   [ -n "${ROOTFS}" ] && teepath="${ROOTFS}/tmp/fs.{{ $envAll.Values.phase_runner.compress_fs }}"
   mkdir -p -m 0700 "${ROOTFS}/run/kubeadm"
 {{ $archive := $fs | include "tar" -}}
 {{- if eq $envAll.Values.phase_runner.compress_fs "tar" -}}
-  base64 -d << 'EOF_ARCHIVE_DATA' | tee $teepath | tar -x -C "${ROOTFS}/run/kubeadm"
+  base64 -d << 'EOF_ARCHIVE_DATA' | tee "${teepath}" | tar -x -C "${ROOTFS}/run/kubeadm"
 {{ else if eq $envAll.Values.phase_runner.compress_fs "tgz" -}}
   {{- $archive = (dict "content" $archive "calc_crc32" true ) | include "gzip" -}}
-  base64 -d << 'EOF_ARCHIVE_DATA' | tee $teepath | tar -xz -C "${ROOTFS}/run/kubeadm"
+  base64 -d << 'EOF_ARCHIVE_DATA' | tee "${teepath}" | tar -xz -C "${ROOTFS}/run/kubeadm"
 {{ else -}}{{- fail (printf "Unsupported format %s" $envAll.Values.phase_runner.compress_fs ) -}}{{ end -}}
 {{- $archive | b64enc }}
 EOF_ARCHIVE_DATA

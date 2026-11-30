@@ -36,8 +36,8 @@ done
 # Prerequisites Validation
 # ------------------------------------------------------------------------------
 for tool in openssl sed mktemp; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Error: Required utility '$tool' is not installed." >&2
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "Error: Required utility '${tool}' is not installed." >&2
     exit 1
   fi
 done

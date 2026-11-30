@@ -19,7 +19,7 @@ cri_setup() {
   local cri_changed=false
   binary_cri_sync_rc && cri_changed=true
   cri_sync_rc && cri_changed=true
-  if [[ $cri_changed == true ]]; then
+  if [[ "${cri_changed}" == true ]]; then
     cri_restart
   fi
 }

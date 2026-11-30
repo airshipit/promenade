@@ -29,7 +29,7 @@ CRI_SOCKET_ANNOTATION="kubeadm.alpha.kubernetes.io/cri-socket"
 #!needs: NODE_INFO_ANNOTATIONS
 # prints the state of the node from the API, node_info_field reads its fields
 node_info_load() {
-  kubectl get node "$NODE_NAME" -o jsonpath="{.metadata.annotations.$KUBEADM_CFG_ANNOTATION}|{.metadata.annotations.$KUBELET_CFG_ANNOTATION}|{.metadata.annotations.$CRI_SOCKET_ANNOTATION}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.$KUBELET_RESTART_ANNOTATION}|{.metadata.annotations.$CRI_RESTART_ANNOTATION}"
+  kubectl get node "${NODE_NAME}" -o jsonpath="{.metadata.annotations.${KUBEADM_CFG_ANNOTATION}}|{.metadata.annotations.${KUBELET_CFG_ANNOTATION}}|{.metadata.annotations.${CRI_SOCKET_ANNOTATION}}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.${KUBELET_RESTART_ANNOTATION}}|{.metadata.annotations.${CRI_RESTART_ANNOTATION}}"
 }
 
 #!define: node_info_field
@@ -56,17 +56,17 @@ node_info_field() {
 node_info_update() {
   local annotation
   case "$1" in
-    kubeadm_applied) annotation="$KUBEADM_CFG_ANNOTATION" ;;
-    kubelet_applied) annotation="$KUBELET_CFG_ANNOTATION" ;;
-    cri_socket) annotation="$CRI_SOCKET_ANNOTATION" ;;
-    kubelet_restarting) annotation="$KUBELET_RESTART_ANNOTATION" ;;
-    cri_restart) annotation="$CRI_RESTART_ANNOTATION" ;;
+    kubeadm_applied) annotation="${KUBEADM_CFG_ANNOTATION}" ;;
+    kubelet_applied) annotation="${KUBELET_CFG_ANNOTATION}" ;;
+    cri_socket) annotation="${CRI_SOCKET_ANNOTATION}" ;;
+    kubelet_restarting) annotation="${KUBELET_RESTART_ANNOTATION}" ;;
+    cri_restart) annotation="${CRI_RESTART_ANNOTATION}" ;;
     *) echo "node_info_update: the field $1 isn't written by the reconcile" >&2; exit 1 ;;
   esac
   if [ -n "$2" ]; then
-    kubectl annotate node --overwrite "$NODE_NAME" "${annotation}=$2"
+    kubectl annotate node --overwrite "${NODE_NAME}" "${annotation}=$2"
   else
-    kubectl annotate node "$NODE_NAME" "${annotation}-"
+    kubectl annotate node "${NODE_NAME}" "${annotation}-"
   fi
 }
 
@@ -156,21 +156,21 @@ kubelet_restart_by_job() {
   # lease is renewed in between too
   for i in $(seq 60); do
     heartbeat=$(kubectl get node "${NODE_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastHeartbeatTime}') || true
-    [[ $heartbeat > $restarted ]] && break
+    [[ "${heartbeat}" > "${restarted}" ]] && break
     sleep 5
   done
-  if [[ ! $heartbeat > $restarted ]]; then
+  if [[ ! "${heartbeat}" > "${restarted}" ]]; then
     echo "kubelet didn't report the node after the restart"
     exit 1
   fi
 
   # a NotReady node (e.g. no CNI yet) doesn't become ready by the restart
-  if [[ $was_ready == True ]]; then
+  if [[ "${was_ready}" == True ]]; then
     kubectl wait node --for=condition=ready "${NODE_NAME}" --timeout=60s
   fi
 
   version=$(kubectl get node "${NODE_NAME}" -o jsonpath='{.status.nodeInfo.kubeletVersion}')
-  if [[ $version != $(kubelet --version | awk '{print $2}') ]]; then
+  if [[ "${version}" != "$(kubelet --version | awk '{print $2}')" ]]; then
     echo "kubelet version mismatch"
     exit 1
   fi
@@ -217,7 +217,7 @@ kubeadm_action_required_rc() {
   local applied
   [ "${NODE_ROLE}" == "master" ] || return 1
   applied=$(node_info_field "$1" kubeadm_applied)
-  [[ -z $applied || $applied != $(_kubeadm_files_sha256) ]]
+  [[ -z "${applied}" || "${applied}" != "$(_kubeadm_files_sha256)" ]]
 }
 
 #!define: _kubelet_files_sha256
@@ -246,7 +246,7 @@ kubelet_mark_applied() {
 kubelet_restart_required_rc() {
   local applied
   applied=$(node_info_field "$1" kubelet_applied)
-  [[ -z $applied || $applied != $(_kubelet_files_sha256) ]]
+  [[ -z "${applied}" || "${applied}" != "$(_kubelet_files_sha256)" ]]
 }
 
 #!define: kubeadm_action
@@ -286,7 +286,7 @@ _rejoin_control_plane() {
   fi
   rm -rf "${dir}"
   # the join writes the manifests of the control plane again, wait for its pods
-  kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l tier=control-plane --timeout 300s
+  kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l tier=control-plane --timeout 300s
 }
 
 # joins the control plane node again if its static pods are missing, resets
@@ -303,7 +303,7 @@ kubeadm_action() {
   saved="$(mktemp -d -p "${RECONCILE_DIR}")"
   cp -p "${manifests}"/*.yaml "${saved}/" 2> /dev/null || true
 
-  if [ -z "$(node_info_field "$node_info" cri_socket)" ]; then
+  if [ -z "$(node_info_field "${node_info}" cri_socket)" ]; then
     node_info_update cri_socket "$(sed -n 's/^ *containerRuntimeEndpoint: *\(.*\)/\1/p' /run/kubeadm/all/_kubelet/kubelet_config.yaml)"
     node_info=$(node_info_load)
   fi
@@ -312,12 +312,12 @@ kubeadm_action() {
   if [[ ! -f "${ROOTFS}${KUBERNETES_DIR}/manifests/kube-apiserver.yaml" ||
        ! -f "${ROOTFS}${KUBERNETES_DIR}/manifests/kube-controller-manager.yaml" ||
        ! -f "${ROOTFS}${KUBERNETES_DIR}/manifests/kube-scheduler.yaml"  ]] ||
-       [[ $(node_info_field "$node_info" etcd) == "enabled" && ! -f "${ROOTFS}${KUBERNETES_DIR}/manifests/etcd.yaml" ]]; then
+       [[ $(node_info_field "${node_info}" etcd) == "enabled" && ! -f "${ROOTFS}${KUBERNETES_DIR}/manifests/etcd.yaml" ]]; then
     if grep -qF '${KUBEADM_TOKEN}' "${ROOTFS}${KUBERNETES_DIR}/kubeadm/join_config.yaml"; then
       # the node was bootstrapped by the chart in CA-only mode
-      _rejoin_control_plane "$node_info"
+      _rejoin_control_plane "${node_info}"
     elif ! kubeadm join --config "${KUBERNETES_DIR}/kubeadm/join_config.yaml"; then
-      if [[ $(node_info_field "$node_info" etcd) == "enabled" ]]; then
+      if [[ $(node_info_field "${node_info}" etcd) == "enabled" ]]; then
         echo "kubeadm join failed, performing reset to clean up local etcd member"
         kubeadm reset phase remove-etcd-member
         rm -f "${ROOTFS}${KUBERNETES_DIR}/manifests/etcd.yaml" || true
@@ -327,10 +327,10 @@ kubeadm_action() {
     fi
   else
     # the other masters may restart their control plane at the same time
-    if ! kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l tier=control-plane --timeout 300s; then
+    if ! kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l tier=control-plane --timeout 300s; then
       echo "control plane pods are not healthy, resetting the node"
-      if [[ $(node_info_field "$node_info" etcd) == "enabled" ]]; then
-        if ! kubectl wait --for=condition=ready pod -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l component=etcd --timeout 10s 2>/dev/null; then
+      if [[ $(node_info_field "${node_info}" etcd) == "enabled" ]]; then
+        if ! kubectl wait --for=condition=ready pod -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l component=etcd --timeout 10s 2>/dev/null; then
           echo "performing reset to clean up local etcd member"
           kubeadm reset phase remove-etcd-member
           rm -f "${ROOTFS}${KUBERNETES_DIR}/manifests/etcd.yaml" || true
@@ -339,17 +339,17 @@ kubeadm_action() {
       fi
       for component in kube-apiserver kube-controller-manager kube-scheduler; do
         # an API error isn't a reason to remove the manifest
-        ready=$(kubectl get pods -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l component=$component -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}') || continue
-        if [[ $ready != True ]]; then
-          echo "Removing unhealthy static pod manifest for $component"
+        ready=$(kubectl get pods -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l "component=${component}" -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}') || continue
+        if [[ "${ready}" != True ]]; then
+          echo "Removing unhealthy static pod manifest for ${component}"
           rm -f "${ROOTFS}${KUBERNETES_DIR}/manifests/${component}.yaml"
           sleep 30
         fi
       done
       exit 1
     fi
-    if [ $(kubectl get pods -n kube-system --field-selector "spec.nodeName!=$NODE_NAME" -l tier=control-plane --no-headers | wc -l) -gt 0 ]; then
-      kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName!=$NODE_NAME" -l tier=control-plane --timeout 300s
+    if [ $(kubectl get pods -n kube-system --field-selector "spec.nodeName!=${NODE_NAME}" -l tier=control-plane --no-headers | wc -l) -gt 0 ]; then
+      kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName!=${NODE_NAME}" -l tier=control-plane --timeout 300s
     fi
     kubeadm upgrade node --config "${KUBERNETES_DIR}/kubeadm/upgrade_config.yaml"
 
@@ -357,7 +357,7 @@ kubeadm_action() {
     kubelet_kubeconfig_sync_rc || true
     kubeconfig_sync
 
-    kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l tier=control-plane --timeout 300s
+    kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l tier=control-plane --timeout 300s
   fi
 
   for file in "${saved}"/*.yaml; do
@@ -379,20 +379,20 @@ wait_apiservers_upgraded() {
     # the API is away while the apiservers restart
     if ! endpoints=$(kubectl get pods -n kube-system -l component=kube-apiserver \
         -o jsonpath='{range .items[*]}{.metadata.annotations.kubeadm\.kubernetes\.io/kube-apiserver\.advertise-address\.endpoint}{"\n"}{end}'); then
-      echo "waiting for the apiservers to be upgraded to $target: the API isn't available"
+      echo "waiting for the apiservers to be upgraded to ${target}: the API isn't available"
       sleep 30
       continue
     fi
     # major.minor of each apiserver, 0 for one that doesn't answer while it
     # restarts. Its certificate may lack the IP of the node, so the name of the
     # service is used
-    versions=$(for endpoint in $endpoints; do
+    versions=$(for endpoint in ${endpoints}; do
       kubectl get --raw /version --server "https://${endpoint}" --tls-server-name kubernetes \
         | awk -F '"' '/"major"/ { major = $4 } /"minor"/ { print major "." ($4 + 0) }' || echo 0
     done | sort -u)
     # no apiserver is older than the target if the target is the oldest of all
-    [[ -z "$versions" || "$(printf '%s\n' "$versions" "$target" | sort -V | head -n 1)" == "$target" ]] && return 0
-    echo "waiting for the apiservers to be upgraded to $target: $versions"
+    [[ -z "${versions}" || "$(printf '%s\n' "${versions}" "${target}" | sort -V | head -n 1)" == "${target}" ]] && return 0
+    echo "waiting for the apiservers to be upgraded to ${target}: ${versions}"
     sleep 30
   done
 }
@@ -540,43 +540,43 @@ reconcile_guard() {
 rename_cp_pods() {
   local cp_pods cp_pod src_path dst_path component attempts max_attempts
   cp_pods="etcd apiserver controller-manager scheduler"
-  for cp_pod in $cp_pods; do
+  for cp_pod in ${cp_pods}; do
     src_path="${ROOTFS}${KUBERNETES_DIR}/manifests/kubernetes-${cp_pod}.yaml"
     dst_path="${ROOTFS}${KUBERNETES_DIR}/manifests/kube-${cp_pod}.yaml"
     component="kube-${cp_pod}"
-    if [[ $cp_pod == "etcd" ]]; then
+    if [[ "${cp_pod}" == "etcd" ]]; then
       dst_path="${ROOTFS}${KUBERNETES_DIR}/manifests/${cp_pod}.yaml"
       component="${cp_pod}"
     fi
-    if [ -e "$src_path" ]; then
+    if [ -e "${src_path}" ]; then
       touch "${RECONCILE_DIR}/airship-migration"
-      if [ -e "$dst_path" ]; then
+      if [ -e "${dst_path}" ]; then
         echo "INFO: ${dst_path} already exists; removing stale ${src_path} without overwriting"
-        rm -f "$src_path"
+        rm -f "${src_path}"
         continue
       fi
-      if [[ ! -s "$src_path" ]]; then
+      if [[ ! -s "${src_path}" ]]; then
         echo "WARNING: ${src_path} is empty (previously truncated); removing stale file, skipping rename"
-        rm -f "$src_path"
+        rm -f "${src_path}"
         continue
       fi
 
-      if [ $(kubectl get pods -n kube-system --field-selector "spec.nodeName!=$NODE_NAME" -l component=$component --no-headers | wc -l) -gt 0 ]; then
-        kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName!=$NODE_NAME" -l component=$component --timeout=180s
+      if [ $(kubectl get pods -n kube-system --field-selector "spec.nodeName!=${NODE_NAME}" -l "component=${component}" --no-headers | wc -l) -gt 0 ]; then
+        kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName!=${NODE_NAME}" -l "component=${component}" --timeout=180s
       fi
-      cp "$src_path" "$dst_path"
-      rm "$src_path"
-      sed -i -e "s/name: kubernetes-$cp_pod/name: $component/g" "$dst_path"
+      cp "${src_path}" "${dst_path}"
+      rm "${src_path}"
+      sed -i -e "s/name: kubernetes-${cp_pod}/name: ${component}/g" "${dst_path}"
       sleep 30
       attempts=0
       max_attempts=3
-      until kubectl wait --for=condition=ready pod -n kube-system --field-selector spec.nodeName=$NODE_NAME -l component=$component --timeout=180s; do
+      until kubectl wait --for=condition=ready pod -n kube-system --field-selector "spec.nodeName=${NODE_NAME}" -l "component=${component}" --timeout=180s; do
         attempts=$((attempts + 1))
-        if [ "$attempts" -ge "$max_attempts" ]; then
-          echo "ERROR: $component pod not ready after ${max_attempts} attempts (180s each) following rename; aborting"
+        if [ "${attempts}" -ge "${max_attempts}" ]; then
+          echo "ERROR: ${component} pod not ready after ${max_attempts} attempts (180s each) following rename; aborting"
           exit 1
         fi
-        echo "WARNING: $component pod not ready within 180s after rename (attempt ${attempts}/${max_attempts}); retrying"
+        echo "WARNING: ${component} pod not ready within 180s after rename (attempt ${attempts}/${max_attempts}); retrying"
       done
     fi
   done
@@ -586,8 +586,8 @@ rename_cp_pods() {
 
 _remove_if_exists() {
   local path="$1"
-  if [ -e "$path" ]; then
-    if [ -d "$path" ]; then rm -rf "$path"; else rm -f "$path"; fi
+  if [ -e "${path}" ]; then
+    if [ -d "${path}" ]; then rm -rf "${path}"; else rm -f "${path}"; fi
   fi
 }
 

@@ -46,7 +46,7 @@ kubelet_kubeconfig_sync_rc() {
   local k_crt="${ROOTFS}${pki_dir}/kubelet.pem"
   local k_key="${ROOTFS}${pki_dir}/kubelet-key.pem"
   local k_conf="${ROOTFS}/etc/kubernetes/kubelet.conf"
-  local sha_before=$(sha256sum "$k_crt" "$k_key" "$k_conf" 2>/dev/null || true)
+  local sha_before=$(sha256sum "${k_crt}" "${k_key}" "${k_conf}" 2>/dev/null || true)
 
   ensure_dir "${ROOTFS}${pki_dir}" "{{ $kubernetesPkiDirMode }}" "{{ $kubernetesPkiDirOwner }}"
   group_dir_sync "${ROOTFS}" "_kubeletpkipub" "${pki_dir}" "worker" false "{{ $kubeletpkipubMode }}" "{{ $kubeletpkipubOwner }}"
@@ -54,20 +54,20 @@ kubelet_kubeconfig_sync_rc() {
 
   ensure_dir "${ROOTFS}/etc/kubernetes/" "{{ $kubernetesDirMode }}" "{{ $kubernetesDirOwner }}"
   if [ "{{ ternary "true" "false" $kubeletCerts }}" == "true" ]; then
-    _kubeconfig_render "$k_conf" \
+    _kubeconfig_render "${k_conf}" \
       "{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}" \
       "kubelet" \
       "/etc/kubernetes/pki/kubelet-client-ca.pem" \
       "/etc/kubernetes/pki/kubelet.pem" \
       "/etc/kubernetes/pki/kubelet-key.pem" "{{ $kubeletConfMode }}" "{{ $kubeletConfOwner }}"
-  elif [ -f "$k_conf" ]; then
+  elif [ -f "${k_conf}" ]; then
     # kubeadm points kubelet to the endpoint the node joined via
-    sed "${SED_INPLACE[@]}" -e "s|^\( *server:\).*|\1 https://{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}|" "$k_conf"
+    sed "${SED_INPLACE[@]}" -e "s|^\( *server:\).*|\1 https://{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}|" "${k_conf}"
   fi
 
-  local sha_after=$(sha256sum "$k_crt" "$k_key" "$k_conf" 2>/dev/null || true)
+  local sha_after=$(sha256sum "${k_crt}" "${k_key}" "${k_conf}" 2>/dev/null || true)
 
-  [ "$sha_before" != "$sha_after" ] && return 0 || return 1
+  [ "${sha_before}" != "${sha_after}" ] && return 0 || return 1
 }
 
 #!define: kubelet_sync_rc
@@ -102,7 +102,7 @@ kubelet_sync_rc() {
   [ -f "${ROOTFS}/run/kubeadm/all/_kubelet/kubelet_config.yaml" ] && compare_copy_file "${ROOTFS}/run/kubeadm/all/_kubelet/kubelet_config.yaml" "${ROOTFS}/var/lib/kubelet/config.yaml" && c=0
   ensure_file "${ROOTFS}/var/lib/kubelet/config.yaml" "{{ $configYamlMode }}" "{{ $configYamlOwner }}"
   echo "kubelet is synced"
-  return $c
+  return "${c}"
 }
 
 #!define: kubelet_backup
@@ -157,7 +157,7 @@ kubelet_tls_bootstrap() {
   systemctl daemon-reload
   systemctl restart kubelet
   until [ -f "${ROOTFS}/etc/kubernetes/kubelet.conf" ] && [ -f "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-current.pem" ]; do
-    if [ "$n" -ge {{ $envAll.Values.checks.attempts | int }} ]; then
+    if [ "${n}" -ge {{ $envAll.Values.checks.attempts | int }} ]; then
       echo "kubelet didn't go through the TLS bootstrap" >&2
       return 1
     fi

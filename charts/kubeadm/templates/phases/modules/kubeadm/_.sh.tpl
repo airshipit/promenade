@@ -149,7 +149,7 @@ kubeadm_restore() {
 kubeadm_cleanup_upgrade_backups() {
   local p
   if [ -e "${ROOTFS}/etc/kubernetes/tmp/" ]; then
-    for p in kubeadm-backup-etcd kubeadm-backup-manifests; do ls -d "${ROOTFS}/etc/kubernetes/tmp/$p-"* 2>/dev/null | sort | sed '$d' | xargs -r rm -rf || true; done
+    for p in kubeadm-backup-etcd kubeadm-backup-manifests; do ls -d "${ROOTFS}/etc/kubernetes/tmp/${p}-"* 2>/dev/null | sort | sed '$d' | xargs -r rm -rf || true; done
   fi
 }
 

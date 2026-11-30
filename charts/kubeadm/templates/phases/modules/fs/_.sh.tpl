@@ -61,24 +61,24 @@ compare_copy_file() {
   local delete_src=false
   local changed=1 # return code 1 means false
 
-  if [ ! -f "$src" ]; then
+  if [ ! -f "${src}" ]; then
     src=$(mktemp)
-    cat - > "$src"
+    cat - > "${src}"
     delete_src=true
   fi
 
-  if [ ! -e "$dst" ] || ! cmp -s "$src" "$dst"; then
-    cp "$src" "$dst"
+  if [ ! -e "${dst}" ] || ! cmp -s "${src}" "${dst}"; then
+    cp "${src}" "${dst}"
     changed=0
   fi
 
   if [ -z "${SKIPPERM}" ]; then
-    [ -n "$mode" ] && chmod "$mode" "$dst"
-    [ -n "$owner" ] && chown "$owner" "$dst"
+    [ -n "${mode}" ] && chmod "${mode}" "${dst}"
+    [ -n "${owner}" ] && chown "${owner}" "${dst}"
   fi
 
-  [ "$delete_src" = true ] && rm -f "$src"
-  return $changed
+  [ "${delete_src}" = true ] && rm -f "${src}"
+  return "${changed}"
 }
 
 #!define: subst_node_env
@@ -100,7 +100,7 @@ group_dir_files() {
       ctrl*) [ "${node_role}" == "master" ] || continue ;;
     esac
     for file in "${rootfs}/run/kubeadm/${archive}/${group}"/*; do
-      [ -f "$file" ] && echo "${dir}/${file##*/}"
+      [ -f "${file}" ] && echo "${dir}/${file##*/}"
     done
   done
   return 0
@@ -139,11 +139,11 @@ group_dir_sync() {
       ctrl*) [ "${node_role}" == "master" ] || continue ;;
     esac
     for file in "${rootfs}/run/kubeadm/${archive}/${group}"/*; do
-      [ -f "$file" ] || continue
-      if [ "$do_subst" != "true" ]; then
-        compare_copy_file "$file" "${dst_dir}/${file##*/}" "$mode" "$owner" || true
+      [ -f "${file}" ] || continue
+      if [ "${do_subst}" != "true" ]; then
+        compare_copy_file "${file}" "${dst_dir}/${file##*/}" "${mode}" "${owner}" || true
       else
-        subst_node_env "$file" | compare_copy_file - "${dst_dir}/${file##*/}" "$mode" "$owner" || true
+        subst_node_env "${file}" | compare_copy_file - "${dst_dir}/${file##*/}" "${mode}" "${owner}" || true
       fi
     done
   done

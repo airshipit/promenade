@@ -23,7 +23,7 @@ EOF_DATA
 {{ tuple $envAll "templates/phases/modules/kube-cgroup/_kube-cgroup.service.tpl" | include "kubeadm.bundle.template" | b64enc}}
 EOF_DATA
   echo "kube-cgroup is synced"
-  return $c
+  return "${c}"
 }
 
 #!define: kube_cgroup_setup

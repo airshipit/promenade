@@ -63,7 +63,7 @@ reconcile() {
   # whose nodes have no configurations of the chart marked as applied. The
   # anchors of all such nodes may start together, so each one sleeps up to 30
   # seconds
-  if [[ -z $(node_info_field "$node_info" kubeadm_applied) && -z $(node_info_field "$node_info" kubelet_applied) ]]; then
+  if [[ -z $(node_info_field "${node_info}" kubeadm_applied) && -z $(node_info_field "${node_info}" kubelet_applied) ]]; then
     sleep $(shuf -i 1-30 -n 1)
 {{- if $envAll.Values.deprecated.airship_migration.enabled }}
     # MIGRATION from Airship. Marks the node for airship_migration_cleanup at
@@ -73,10 +73,10 @@ reconcile() {
   fi
 
   # if it isn't specified - kubeadm uses the version which corresponds to the binary
-  [ -n "$target_k8s_version" ] || target_k8s_version=$(kubeadm version -o short)
+  [ -n "${target_k8s_version}" ] || target_k8s_version=$(kubeadm version -o short)
   # we won't be able to upgrade to the required version if kubeadm doesn't match
-  if [[ $(kubeadm version -o short) != "$target_k8s_version" ]]; then
-    echo "kubeadm $(kubeadm version -o short) on the node doesn't match kubernetesVersion $target_k8s_version, check binaries in values"
+  if [[ $(kubeadm version -o short) != "${target_k8s_version}" ]]; then
+    echo "kubeadm $(kubeadm version -o short) on the node doesn't match kubernetesVersion ${target_k8s_version}, check binaries in values"
     exit 1
   fi
 
@@ -95,9 +95,9 @@ reconcile() {
   # the runtime restarts with kubelet below, in the same drain. The node keeps
   # the need of the restart: a pass that dies before it leaves it to the next
   cri_sync_rc && cri_restart_required={{ $envAll.Values.anchor.reconcile.cri_restart }}
-  if [[ $cri_restart_required == true ]]; then
+  if [[ "${cri_restart_required}" == true ]]; then
     node_info_update cri_restart true
-  elif [[ -n $(node_info_field "$node_info" cri_restart) ]]; then
+  elif [[ -n $(node_info_field "${node_info}" cri_restart) ]]; then
     cri_restart_required=true
   fi
 
@@ -108,7 +108,7 @@ reconcile() {
 
   # Kubelet update
   kubelet_sync_rc || true
-  [ "${NODE_ROLE}" == "master" ] || wait_apiservers_upgraded "$target_k8s_version"
+  [ "${NODE_ROLE}" == "master" ] || wait_apiservers_upgraded "${target_k8s_version}"
   binaries_sync_rc kubelet && kubelet_restart_required={{ $envAll.Values.anchor.reconcile.kubelet_restart }}
 
   # the apiserver restarts if the sync changed its files
@@ -124,7 +124,7 @@ reconcile() {
 
   # the node runs etcd (the kubernetes-etcd label): kubeadm join and upgrade
   # must not skip its phases
-  if [[ $(node_info_field "$node_info" etcd) == "enabled" ]]; then
+  if [[ $(node_info_field "${node_info}" etcd) == "enabled" ]]; then
     # do not skip etcd related phases
     [ -f "${ROOTFS}${KUBERNETES_DIR}/kubeadm/join_config.yaml" ] && sed "${SED_INPLACE[@]}" '/check-etcd\|etcd-join/d' "${ROOTFS}${KUBERNETES_DIR}/kubeadm/join_config.yaml"
     # turn on etcd upgrade
@@ -153,12 +153,12 @@ reconcile() {
     # create, e.g. taken over from Airship
     # (TODO) move this check prior to kubeadm join command, as well add a check if kubeconfig
     # has been modified due to cert rotation
-    if [ $rc -eq 0 ] && ! kubectl get cm -n kube-public cluster-info; then
+    if [ "${rc}" -eq 0 ] && ! kubectl get cm -n kube-public cluster-info; then
       kubeadm init phase bootstrap-token --kubeconfig "${tmp_dir}/admin.conf" || rc=$?
     fi
 
     rm -rf "${tmp_dir}"
-    [ $rc -eq 0 ] || exit $rc
+    [ "${rc}" -eq 0 ] || exit "${rc}"
   fi
 
 
@@ -168,20 +168,20 @@ reconcile() {
 
   # detecting if kubelet must be restarted
 {{- if $envAll.Values.anchor.reconcile.kubelet_restart }}
-  kubelet_restart_required_rc "$node_info" && kubelet_restart_required=true #!needs: kubelet_restart_required_rc
+  kubelet_restart_required_rc "${node_info}" && kubelet_restart_required=true #!needs: kubelet_restart_required_rc
 
   # kubelet runs another version than the cluster, so its binary was upgraded
-  [[ $(node_info_field "$node_info" kubelet_version) != $target_k8s_version ]] && kubelet_restart_required=true
+  [[ $(node_info_field "${node_info}" kubelet_version) != "${target_k8s_version}" ]] && kubelet_restart_required=true
 {{- end }}
 
   # the anchor was restarted while a pass drained the node, e.g. because the new
   # kubelet or a runtime upgrade removed its container: the restart below
   # uncordons the node
-  [[ -n $(node_info_field "$node_info" kubelet_restarting) ]] && node_drained=true
+  [[ -n $(node_info_field "${node_info}" kubelet_restarting) ]] && node_drained=true
 
-  kubeadm_action_required_rc "$node_info" && kubeadm_action_required=true
-  if [[ $kubeadm_action_required == true ]]; then
-    kubeadm_action "$node_info"
+  kubeadm_action_required_rc "${node_info}" && kubeadm_action_required=true
+  if [[ "${kubeadm_action_required}" == true ]]; then
+    kubeadm_action "${node_info}"
     # kubeadm join or upgrade recreates the static pods of the control plane
     apiserver_wait_ready
     kubeadm_mark_applied
@@ -189,16 +189,16 @@ reconcile() {
   fi
 
   # the runtime and kubelet restart in one drain
-  if [[ $cri_restart_required == true || $kubelet_restart_required == true || $node_drained == true ]]; then
+  if [[ "${cri_restart_required}" == true || "${kubelet_restart_required}" == true || "${node_drained}" == true ]]; then
     restarted=true
     node_drain
-    if [[ $cri_restart_required == true ]]; then
+    if [[ "${cri_restart_required}" == true ]]; then
       service_restart_by_job {{ $envAll.Values.cri.service | quote }}
       # the static pods of the control plane restart with the runtime
       apiserver_wait_ready
       node_info_update cri_restart ""
     fi
-    if [[ $kubelet_restart_required == true ]]; then
+    if [[ "${kubelet_restart_required}" == true ]]; then
       kubelet_restart_by_job
       kubelet_mark_applied
     fi
@@ -219,7 +219,7 @@ reconcile() {
   # the restarts a change causes come after the pass, e.g. etcd and then the
   # apiserver after a new etcd manifest: the next pass, in the same container,
   # decides if the anchor is ready
-  if [[ $restarted == true || "$(k8s_files_sha256)" != "${k8s_files_before}" ]]; then
+  if [[ "${restarted}" == true || "$(k8s_files_sha256)" != "${k8s_files_before}" ]]; then
     echo "the pass changed the node, the next pass decides if the anchor is ready"
     [ -e "${RECONCILE_DIR}/stop" ] && return 0
     exec "${BASH}" "$0"
@@ -235,10 +235,10 @@ reconcile() {
 
   # main loop
   while true; do
-    if [ -e "${RECONCILE_DIR}/stop" ] || kubeadm_action_required_rc "$node_info" \
+    if [ -e "${RECONCILE_DIR}/stop" ] || kubeadm_action_required_rc "${node_info}" \
 {{- if $envAll.Values.anchor.reconcile.kubelet_restart }}
-      || kubelet_restart_required_rc "$node_info" \
-      || [[ $(node_info_field "$node_info" kubelet_version) != $target_k8s_version ]] \
+      || kubelet_restart_required_rc "${node_info}" \
+      || [[ $(node_info_field "${node_info}" kubelet_version) != "${target_k8s_version}" ]] \
 {{- end }}
       ; then
       echo "Stopping"

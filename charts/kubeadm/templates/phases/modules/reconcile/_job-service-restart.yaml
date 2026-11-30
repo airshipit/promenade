@@ -24,7 +24,7 @@ limitations under the License.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: service-restart-$NODE_NAME-
+  generateName: service-restart-${NODE_NAME}-
   labels:
     "service-restart": "true"
 spec:
@@ -41,7 +41,7 @@ spec:
       enableServiceLinks: true
       hostPID: true
       hostIPC: true
-      nodeName: $NODE_NAME
+      nodeName: ${NODE_NAME}
       containers:
         - name: service-restart
           image: {{ .Values.images.tags.anchor }}

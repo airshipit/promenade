@@ -10,7 +10,7 @@ _kubeconfig_render() {
       -e "s|\${USER}|${user}|g" \
       -e "s|\${CERT_AUTH}|${ca}|g" \
       -e "s|\${CLIENT_CERT}|${cert}|g" \
-      -e "s|\${CLIENT_KEY}|${key}|g" | compare_copy_file - "$dst" "$mode" "$owner" || true
+      -e "s|\${CLIENT_KEY}|${key}|g" | compare_copy_file - "${dst}" "${mode}" "${owner}" || true
 {{ tuple $envAll "templates/phases/modules/kubeconfig/_kubeconfig.yaml.tpl" | include "kubeadm.bundle.template" }}
 EOF_TEMPLATE_DATA
 }

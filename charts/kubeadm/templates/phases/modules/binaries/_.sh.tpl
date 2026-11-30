@@ -55,8 +55,8 @@ binaries_sync_rc() {
   for name in "$@"; do
     case "${name}" in
       crictl) binary_crictl_sync_rc && changed=0 ;;
-      *) binary_kubernetes_sync_rc "$name" && changed=0 ;;
+      *) binary_kubernetes_sync_rc "${name}" && changed=0 ;;
     esac
   done
-  return $changed
+  return "${changed}"
 }

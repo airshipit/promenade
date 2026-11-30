@@ -28,14 +28,14 @@ vip_haproxy_sync() {
   ensure_dir "${ROOTFS}/etc/kubernetes/manifests" "{{ $manifestDirMode }}" "{{ $manifestDirOwner }}"
   group_dir_sync "${ROOTFS}" "_haproxy" "/etc/kubernetes/manifests" "${NODE_ROLE}" false "{{ $manifestMode }}" "{{ $manifestOwner }}"
 
-  echo "vip(haproxy) argument: $arg"
-  if [[ -n "$arg" ]]; then
+  echo "vip(haproxy) argument: ${arg}"
+  if [[ -n "${arg}" ]]; then
     # VIP and the rest
-    IFS='|' read -r VIP RAW_IPS <<< "$arg"
-    IFS=':' read -r BIND_IP BIND_PORT <<< "$VIP"
+    IFS='|' read -r VIP RAW_IPS <<< "${arg}"
+    IFS=':' read -r BIND_IP BIND_PORT <<< "${VIP}"
 
     # split
-    IFS=',' read -r -a SERVICE_ENDPOINTS <<< "$RAW_IPS"
+    IFS=',' read -r -a SERVICE_ENDPOINTS <<< "${RAW_IPS}"
 
     IDENTIFIER="default-kubernetes"
     # the haproxy static pod polls haproxy.cfg: it's built aside and moved in
@@ -43,41 +43,41 @@ vip_haproxy_sync() {
     # without frontends
     HAPROXY_CONF="${ROOTFS}{{ $envAll.Values.haproxy.host_config_dir }}/haproxy.cfg"
     NEXT_HAPROXY_CONF="${HAPROXY_CONF}.next"
-    echo "Adding $IDENTIFIER to haproxy config"
-    cat << EOF_TEMPLATE_DATA > "$NEXT_HAPROXY_CONF"
+    echo "Adding ${IDENTIFIER} to haproxy config"
+    cat << EOF_TEMPLATE_DATA > "${NEXT_HAPROXY_CONF}"
 {{ $haproxyHeader }}
 EOF_TEMPLATE_DATA
-    echo "frontend ${IDENTIFIER}-fe" >> "$NEXT_HAPROXY_CONF"
+    echo "frontend ${IDENTIFIER}-fe" >> "${NEXT_HAPROXY_CONF}"
 
     {{- range $envAll.Values.haproxy.conf_parts.frontend }}
-    echo "  {{ . }}" >> "$NEXT_HAPROXY_CONF"
+    echo "  {{ . }}" >> "${NEXT_HAPROXY_CONF}"
     {{- end }}
-    echo "Adding frontend $BIND_IP:$BIND_PORT"
-    echo "  bind $BIND_IP:$BIND_PORT" >> "$NEXT_HAPROXY_CONF"
-    echo "  default_backend ${IDENTIFIER}-be" >> "$NEXT_HAPROXY_CONF"
+    echo "Adding frontend ${BIND_IP}:${BIND_PORT}"
+    echo "  bind ${BIND_IP}:${BIND_PORT}" >> "${NEXT_HAPROXY_CONF}"
+    echo "  default_backend ${IDENTIFIER}-be" >> "${NEXT_HAPROXY_CONF}"
 
     # Add backend config
-    echo >> "$NEXT_HAPROXY_CONF"
-    echo "backend ${IDENTIFIER}-be" >> "$NEXT_HAPROXY_CONF"
+    echo >> "${NEXT_HAPROXY_CONF}"
+    echo "backend ${IDENTIFIER}-be" >> "${NEXT_HAPROXY_CONF}"
     {{- range $envAll.Values.haproxy.conf_parts.backend }}
-    echo "  {{ . }}" >> "$NEXT_HAPROXY_CONF"
+    echo "  {{ . }}" >> "${NEXT_HAPROXY_CONF}"
     {{- end }}
 
     for ENDPOINT in "${SERVICE_ENDPOINTS[@]}"; do
-        IFS=':' read -r IP PORT <<< "$ENDPOINT"
-        echo "Adding backend $IP:$PORT"
-        echo "  server s$IP $IP:$PORT check port $PORT" >> "$NEXT_HAPROXY_CONF"
+        IFS=':' read -r IP PORT <<< "${ENDPOINT}"
+        echo "Adding backend ${IP}:${PORT}"
+        echo "  server s${IP} ${IP}:${PORT} check port ${PORT}" >> "${NEXT_HAPROXY_CONF}"
     done
 
-    if ! grep -q '^frontend ' "$NEXT_HAPROXY_CONF" || ! grep -q '^  server ' "$NEXT_HAPROXY_CONF"; then
+    if ! grep -q '^frontend ' "${NEXT_HAPROXY_CONF}" || ! grep -q '^  server ' "${NEXT_HAPROXY_CONF}"; then
       echo "haproxy config has no frontend or backend servers, keeping the current one"
-      rm -f "$NEXT_HAPROXY_CONF"
+      rm -f "${NEXT_HAPROXY_CONF}"
       return 1
     fi
-    if [ -f "$HAPROXY_CONF" ] && cmp -s "$NEXT_HAPROXY_CONF" "$HAPROXY_CONF"; then
-      rm -f "$NEXT_HAPROXY_CONF"
+    if [ -f "${HAPROXY_CONF}" ] && cmp -s "${NEXT_HAPROXY_CONF}" "${HAPROXY_CONF}"; then
+      rm -f "${NEXT_HAPROXY_CONF}"
     else
-      mv "$NEXT_HAPROXY_CONF" "$HAPROXY_CONF"
+      mv "${NEXT_HAPROXY_CONF}" "${HAPROXY_CONF}"
     fi
   fi
   echo "vip(haproxy) is synced"
@@ -93,8 +93,8 @@ vip_haproxy_reconcile() {
   local init_arg="$1"
   local bind init_backends service_endpoints backends
 
-  IFS='|' read -r bind init_backends <<< "$init_arg"
-  if [[ -z "$bind" ]]; then
+  IFS='|' read -r bind init_backends <<< "${init_arg}"
+  if [[ -z "${bind}" ]]; then
     bind="*:{{ splitList ":" $envAll.Values.kubeconfig.controlPlaneEndpoint | last }}"
   fi
 
@@ -105,10 +105,10 @@ vip_haproxy_reconcile() {
     echo "Unable to retrieve the kubernetes endpointslices, keeping the current haproxy config"
     return 1
   fi
-  service_endpoints=$(awk '{ for (i = 2; i <= NF; i++) print $i ":" $1 }' <<< "$service_endpoints")
+  service_endpoints=$(awk '{ for (i = 2; i <= NF; i++) print $i ":" $1 }' <<< "${service_endpoints}")
 
-  backends=$(printf '%s\n%s\n' "${init_backends//,/$'\n'}" "$service_endpoints" | sed '/^$/d' | sort -u | paste -sd, -)
-  if [[ -z "$backends" ]]; then
+  backends=$(printf '%s\n%s\n' "${init_backends//,/$'\n'}" "${service_endpoints}" | sed '/^$/d' | sort -u | paste -sd, -)
+  if [[ -z "${backends}" ]]; then
     echo "No apiservers found, keeping the current haproxy config"
     return 1
   fi
