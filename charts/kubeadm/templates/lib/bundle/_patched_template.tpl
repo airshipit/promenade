@@ -1,7 +1,8 @@
 {{/* renders the template (tuple dot path arg [patchArg]) to yaml and applies
      to it the strategic merge patch bundle.tpl."<path>.patch" if it is defined,
-     the patch is rendered with patchArg (arg by default). The schema is the one
-     of the chart, the gvk is "<apiVersion>/<kind>" of the rendered template */}}
+     the patch is rendered with patchArg (arg by default). The schema is
+     templates/lib/bundle/_smp_schema.tpl (overridable), the gvk is
+     "<apiVersion>/<kind>" of the rendered template */}}
 {{- define "kubeadm.bundle.patched_template" -}}
   {{- $dot := index . 0 -}}
   {{- $path := index . 1 -}}
@@ -17,7 +18,7 @@
       {{- fail (printf "kubeadm.bundle.patched_template: %s has no apiVersion or kind" $path) -}}
     {{- end -}}
     {{- $schema := dict -}}
-    {{- $_ := include "strategic_merge_patch_schema" $schema -}}
+    {{- $_ := tuple $dot "templates/lib/bundle/_smp_schema.tpl" $schema | include "kubeadm.bundle.template" -}}
     {{- $out := dict -}}
     {{- $_ := include "strategic_merge_patch" (tuple $schema (printf "%s/%s" $base.apiVersion $base.kind) $base $patch $out) -}}
     {{- toYaml $out -}}
