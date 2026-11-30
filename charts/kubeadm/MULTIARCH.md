@@ -6,6 +6,14 @@ The artifacts below were checked to exist for these architectures (2026-11-29, t
 
 > **Warning:** the versions and the sources change with the values, and the gates test nothing but amd64 as their resources are limited. Check the artifacts of your own combination of versions, sources and architectures before you rely on it.
 
+## Helm
+
+Not installed by the chart, it's needed to use the chart.
+
+| Binary | Version | Source | amd64 | arm64 | ppc64le | s390x |
+|---|---|---|---|---|---|---|
+| helm | v4.1.1 | get.helm.sh | ✓ | ✓ | ✓ | ✓ |
+
 ## Binaries
 
 | Binary | Version | Source | amd64 | arm64 | ppc64le | s390x |

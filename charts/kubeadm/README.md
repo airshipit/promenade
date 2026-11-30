@@ -24,9 +24,9 @@ See the [reference orchestrations](overrides/reference/README.md).
 
 ### Requirements
 
-The nodes run bash and systemd and have the tools the scripts call: `curl`, `tar`, `gzip`, `base64`, `sha256sum` and `openssl`.
+The nodes run bash and systemd and have the tools the scripts call: `curl`, `tar`, `gzip`, `base64`, `sha256sum`, `sed`, `awk`, `openssl`, etc. (the standard tools of any base distribution image: coreutils, findutils, procps, iproute2).
 
-All other artefacts and their sources are configured by the chart ([multiarch](MULTIARCH.md), e.g. amd64, arm64 is supported):
+All other artefacts and their sources are configured by the chart ([multiarch](MULTIARCH.md), e.g. amd64, arm64, and air-gapped installs from local mirrors are supported):
 
 - kubeadm, kubelet and kubectl;
 - crictl;
@@ -44,6 +44,7 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
 
    ```bash
    mkdir cluster && cd cluster
+   # TODO: download the archive of the chart instead, once it's published
    git clone https://opendev.org/airship/promenade
    ```
 
@@ -97,7 +98,7 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
      | kubectl apply -f -
    ```
 
-6. Install the chart, it keeps the nodes in sync with the values from now on:
+6. Install the chart, it keeps the nodes in sync with the values from now on (NOTE: it doesn't need the CNI and can go before step 5, checked by the gates):
 
    ```bash
    helm upgrade --install ${ARGS} -f values-pki.yaml --namespace kube-system
@@ -116,15 +117,14 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
      kubernetesVersion: vX.Y.Z
    ```
 
-   then add `-f values.yaml` to `ARGS` and repeat step 6.
+   then apply them on top of the values of the release: `helm upgrade kubeadm ./promenade/charts/kubeadm --namespace kube-system --reuse-values -f values.yaml`.
 
 ## Roadmap
 
 The chart has been in production for a year, and its core is stable. Below are the next steps and the wishlist, subject to change.
 
 ### Planned
-- **Addon Patching References:** Provide standard patterns and examples for patching core add-ons (`kube-proxy`, `CoreDNS`) directly via `kubeadm` phase overrides.
-- **No-Pivot Mode:** management remains on the parent cluster instead of pivoting to self-hosted child management. The parent keeps the CA of the child in a Secret, cert-manager issues an admin certificate from it, and a CronJob of the chart builds the kubeconfig Secret of the child, again after every renewal; `secret_admin_tls` goes away. A gate: a single-node parent deploys a 4-node child, with a cloud-init simulation as the provisioner.
+- **No-Pivot Mode:** management remains on the parent cluster instead of pivoting to self-hosted child management. The parent keeps the CA of the child in a Secret, cert-manager issues an admin certificate from it, and a CronJob of the chart builds the kubeconfig Secret of the child, again after every renewal; `secret_admin_tls` goes away. A gate: a single-node parent deploys a 4-node child, with a cloud-init simulation as the provisioner. Optionally, the certificates of the values as references to Secrets of the parent (behind a flag): the chart renders intermediate Secrets, and a Job or a small controller assembles the final ones from them, again when the referenced Secrets change.
 - **Phase Validation & Cross-Alignment:** Validate CLI arguments against `kubeadm` phase configurations to warn if parameters contradict each other across phases.
 
 ### Backlog

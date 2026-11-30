@@ -52,15 +52,20 @@ check_api() {
 #!define: check_static_pods
 #!needs: check_attempts, check_result
 
-# 0 if the mirror pod $1 of kube-system in the API is the one of its ready
-# sandbox on the node (kubernetes.io/config.mirror is the uid of the sandbox,
-# the hash of the manifest), isn't being deleted and is ready
+# 0 if the ready sandbox of the static pod $1 on the node runs its manifest $2
+# (created after the manifest was written: the manifests are written only when
+# they change) and the mirror pod of kube-system in the API is the one of the
+# sandbox (kubernetes.io/config.mirror is the uid of the sandbox, the hash of
+# the manifest), isn't being deleted and is ready
 _check_mirror_pod() {
-  local uid mirror ready deleting
-  uid=$(crictl pods --name "^$1\$" --namespace kube-system --state ready -o yaml | sed -n 's/^ *uid: *//p' | head -n 1)
+  local pods uid created mirror ready deleting
+  pods=$(crictl pods --name "^$1\$" --namespace kube-system --state ready -o yaml)
+  uid=$(sed -n 's/^ *uid: *//p' <<< "${pods}" | head -n 1)
+  created=$(sed -n 's/^ *createdAt: *"\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' <<< "${pods}" | head -n 1)
   read -r mirror ready deleting <<< "$(kubectl -n kube-system get pod "$1" \
     -o jsonpath='{.metadata.annotations.kubernetes\.io/config\.mirror} {.status.conditions[?(@.type=="Ready")].status} {.metadata.deletionTimestamp}' 2> /dev/null)"
-  [ -n "${uid}" ] && [ "${mirror}" = "${uid}" ] && [ "${ready}" = True ] && [ -z "${deleting}" ]
+  [ -n "${uid}" ] && [ -n "${created}" ] && [ "${created}" -ge "$(date -r "$2" +%s%N)" ] &&
+    [ "${mirror}" = "${uid}" ] && [ "${ready}" = True ] && [ -z "${deleting}" ]
 }
 
 # checks that the API shows the static pods of the node as they run, e.g.
@@ -71,7 +76,7 @@ check_static_pods() {
   for manifest in "${ROOTFS}"/etc/kubernetes/manifests/*.yaml; do
     [ -f "${manifest}" ] || continue
     pod="$(basename "${manifest}" .yaml)-${NODE_NAME}"
-    if check_attempts _check_mirror_pod "${pod}"; then
+    if check_attempts _check_mirror_pod "${pod}" "${manifest}"; then
       check_result OK static-pods "${pod}"
     else
       check_result FAIL static-pods "${pod}: the mirror pod isn't the one running on the node or isn't ready"

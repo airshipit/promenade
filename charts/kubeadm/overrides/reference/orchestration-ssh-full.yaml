@@ -28,6 +28,11 @@
 # Every node runs haproxy (static pod) serving the control plane endpoint
 # 127.0.0.1:6553.
 #
+# The addons of kubeadm are configured by the values too: a kubeadm patch of
+# the CoreDNS Deployment (kubeadm.templates "patches/...", patches.directory of
+# the init and upgrade configurations) and the KubeProxyConfiguration of the
+# init configuration.
+#
 # The tools of the chart, next to gen-pki.sh, run the phases of the node
 # scripts on all the nodes of the cluster:
 #
@@ -184,6 +189,9 @@ kubeadm:
     "join_config.yaml": "templates/phases/modules/kubeadm/join_config.yaml"
     # used by the anchor (day 2): kubeadm upgrade node
     "upgrade_config.yaml": "templates/phases/modules/kubeadm/upgrade_config.yaml"
+    # a kubeadm patch of the CoreDNS Deployment, applied by the addon phase of
+    # kubeadm init and kubeadm upgrade (patches.directory)
+    "patches/corednsdeployment+strategic.yaml": "templates/phases/modules/kubeadm/patches/corednsdeployment+strategic.yaml"
 
 orchestration:
   ssh: ssh -o BatchMode=yes
@@ -271,8 +279,16 @@ bundle:
         controlPlaneComponentHealthCheck: 5m0s
         kubeletHealthCheck: 5m0s
         kubernetesAPICall: 3m0s
+      patches:
+        directory: /etc/kubernetes/kubeadm/patches
       ---
       {{ tuple . "templates/phases/modules/kubelet/_kubelet-config.yaml" | include "kubeadm.bundle.template" }}
+      ---
+      # the configuration of kube-proxy, kubeadm init puts it into the kube-proxy
+      # ConfigMap
+      apiVersion: kubeproxy.config.k8s.io/v1alpha1
+      kind: KubeProxyConfiguration
+      metricsBindAddress: 0.0.0.0:10249
     "templates/phases/modules/kubeadm/join_config.yaml": |
       apiVersion: kubeadm.k8s.io/v1beta4
       kind: JoinConfiguration
@@ -303,6 +319,15 @@ bundle:
         kubeletHealthCheck: 5m0s
         kubernetesAPICall: 3m0s
         discovery: 5m0s
+    "templates/phases/modules/kubeadm/patches/corednsdeployment+strategic.yaml": |
+      spec:
+        template:
+          spec:
+            containers:
+              - name: coredns
+                resources:
+                  limits:
+                    memory: 256Mi
     "templates/phases/modules/kubeadm/upgrade_config.yaml": |
       apiVersion: kubeadm.k8s.io/v1beta4
       kind: UpgradeConfiguration
@@ -321,6 +346,8 @@ bundle:
           - kubeconfig
         # addons (CoreDNS, kube-proxy) installed by kubeadm init are upgraded
         # by the addon phase on the last upgraded control plane node
+        patches:
+          directory: /etc/kubernetes/kubeadm/patches
       # Must match the init configuration: static pod startup probes are
       # derived from controlPlaneComponentHealthCheck, a different value
       # changes the manifests and restarts the control plane.

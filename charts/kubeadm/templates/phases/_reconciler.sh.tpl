@@ -9,6 +9,7 @@
 #!needs: binaries_sync_rc
 #!needs: certs_sync
 #!needs: cri_sync_rc
+#!needs: k8s_files_sha256
 #!needs: kubeadm_action
 #!needs: kubeadm_action_required_rc
 #!needs: kubeadm_cleanup_upgrade_backups
@@ -36,7 +37,8 @@ reconcile() {
   local kubelet_restart_required=false
   local node_drained=false
   local kubeadm_action_required=false
-  local apiserver_files_before
+  local apiserver_files_before k8s_files_before
+  local restarted=false
   local tmp_dir rc
   local target_k8s_version={{ ($envAll.Values.cluster_config).kubernetesVersion | default "" | quote }}
 
@@ -99,6 +101,9 @@ reconcile() {
     cri_restart_required=true
   fi
 
+  # the anchor is ready only after a pass that didn't change the node
+  k8s_files_before="$(k8s_files_sha256)"
+
   kubeconfig_sync
 
   # Kubelet update
@@ -112,7 +117,10 @@ reconcile() {
   certs_sync
   kubeadm_sync
 
-  [ "$(apiserver_files_sha256)" == "${apiserver_files_before}" ] || apiserver_restart
+  if [ "$(apiserver_files_sha256)" != "${apiserver_files_before}" ]; then
+    apiserver_restart
+    restarted=true
+  fi
 
   # the node runs etcd (the kubernetes-etcd label): kubeadm join and upgrade
   # must not skip its phases
@@ -182,6 +190,7 @@ reconcile() {
 
   # the runtime and kubelet restart in one drain
   if [[ $cri_restart_required == true || $kubelet_restart_required == true || $node_drained == true ]]; then
+    restarted=true
     node_drain
     if [[ $cri_restart_required == true ]]; then
       service_restart_by_job {{ $envAll.Values.cri.service | quote }}
@@ -206,6 +215,15 @@ reconcile() {
   # admin.conf renewed by kubeadm upgrade
   vip_sync #!needs: vip_sync
 {{- end }}
+
+  # the restarts a change causes come after the pass, e.g. etcd and then the
+  # apiserver after a new etcd manifest: the next pass, in the same container,
+  # decides if the anchor is ready
+  if [[ $restarted == true || "$(k8s_files_sha256)" != "${k8s_files_before}" ]]; then
+    echo "the pass changed the node, the next pass decides if the anchor is ready"
+    [ -e "${RECONCILE_DIR}/stop" ] && return 0
+    exec "${BASH}" "$0"
+  fi
 
 {{- if $envAll.Values.anchor.reconcile.checks }}
   # the anchor becomes ready only if the node checks pass
