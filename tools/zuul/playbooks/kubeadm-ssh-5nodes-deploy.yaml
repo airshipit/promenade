@@ -130,6 +130,15 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
+    - name: Check the addon configuration of the full orchestration
+      when: (kubeadm_orchestration | default('ca')) == 'full'
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/049-addon-config.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
     - name: Fault injection (not a user scenario), the etcd member of a control plane node removed, the anchor joins it again, test the cluster
       when: (kubeadm_orchestration | default('ca')) == 'ca' and (kubeadm_vip | default('haproxy')) == 'haproxy'
       shell: |
@@ -179,6 +188,15 @@
         ./tools/deployment/kubeadm/050-smoke-test.sh
         ./tools/deployment/kubeadm/070-day2-upgrade.sh
         ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Check the addon configuration of the full orchestration after the upgrade
+      when: (kubeadm_orchestration | default('ca')) == 'full'
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/049-addon-config.sh
       args:
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash

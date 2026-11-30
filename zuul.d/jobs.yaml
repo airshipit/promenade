@@ -215,7 +215,9 @@
       (overrides/reference/orchestration-ssh-full.yaml, gen-pki-full.sh):
       kubeadm doesn't generate certificates, the workers don't run kubeadm.
       The same steps but the fault injection, the rotations put a new full
-      PKI.
+      PKI. The configuration of the addons of the values (a kubeadm patch of
+      CoreDNS, the KubeProxyConfiguration) is checked after day 0 and after
+      the upgrade.
       containerd and Cilium, the Kubernetes binaries of the chart defaults.
     vars:
       kubeadm_orchestration: full

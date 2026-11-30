@@ -250,7 +250,7 @@ kubelet_restart_required_rc() {
 }
 
 #!define: kubeadm_action
-#!needs: node_info_update, node_info_load, kubelet_kubeconfig_sync_rc, kubeconfig_sync, KUBERNETES_DIR, node_info_field
+#!needs: node_info_update, node_info_load, kubelet_kubeconfig_sync_rc, kubeconfig_sync, KUBERNETES_DIR, RECONCILE_DIR, node_info_field
 
 # joins the control plane node again with the join configuration of the
 # bootstrap, which has a placeholder for the bootstrap token. admin.conf of the
@@ -294,7 +294,15 @@ _rejoin_control_plane() {
 # the node from node_info_load
 kubeadm_action() {
   local node_info="$1"
-  local component ready
+  local component ready saved file
+  local manifests="${ROOTFS}${KUBERNETES_DIR}/manifests"
+  # kubeadm join writes the manifests again even if they don't change: the
+  # unchanged ones get their time back below, since check_static_pods waits for
+  # a pod newer than its manifest
+  # all this to make _check_mirror_pod happy
+  saved="$(mktemp -d -p "${RECONCILE_DIR}")"
+  cp -p "${manifests}"/*.yaml "${saved}/" 2> /dev/null || true
+
   if [ -z "$(node_info_field "$node_info" cri_socket)" ]; then
     node_info_update cri_socket "$(sed -n 's/^ *containerRuntimeEndpoint: *\(.*\)/\1/p' /run/kubeadm/all/_kubelet/kubelet_config.yaml)"
     node_info=$(node_info_load)
@@ -351,6 +359,13 @@ kubeadm_action() {
 
     kubectl wait --for=condition=ready pods -n kube-system --field-selector "spec.nodeName=$NODE_NAME" -l tier=control-plane --timeout 300s
   fi
+
+  for file in "${saved}"/*.yaml; do
+    if [ -f "${file}" ] && cmp -s "${file}" "${manifests}/${file##*/}"; then
+      touch -r "${file}" "${manifests}/${file##*/}"
+    fi
+  done
+  rm -rf "${saved}"
 }
 
 #!define: wait_apiservers_upgraded
@@ -426,6 +441,18 @@ apiserver_files_sha256() {
     [ -f "${ROOTFS}${file}" ] && sha256sum "${ROOTFS}${file}"
   done
   return 0
+}
+
+#!define: k8s_files_sha256
+#!needs: KUBERNETES_DIR
+# prints the checksums of the files of Kubernetes on the node: the static pods,
+# their certificates and configurations. Left out: the backups of kubeadm and
+# the haproxy config, which haproxy takes without a restart and the loop of
+# the reconcile updates between the passes
+k8s_files_sha256() {
+  find "${ROOTFS}${KUBERNETES_DIR}" \
+    \( -path "${ROOTFS}${KUBERNETES_DIR}/tmp" -o -path "${ROOTFS}{{ $envAll.Values.haproxy.host_config_dir }}" \) -prune \
+    -o -type f -exec sha256sum {} + | sort
 }
 
 #!define: apiserver_wait_ready
