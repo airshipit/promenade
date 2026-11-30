@@ -461,8 +461,9 @@ vip:
 # chart-wide parameters
 #
 
-# the admin client certificate issued by cert-manager (manifests.cert_manager_admin),
-# kubeadm binds the group kubeadm:cluster-admins to cluster-admin
+# the admin client certificate the secrets builder issues on a parent cluster
+# (manifests.deployment_secrets_builder), kubeadm binds the group
+# kubeadm:cluster-admins to cluster-admin; the durations in h, m and s
 admin_credentials:
   common_name: kubeadm-parent-admin
   organizations:
@@ -653,6 +654,9 @@ images:
     # static pods only:
     haproxy: docker.io/library/haproxy:3.4.7
     kube_vip: ghcr.io/kube-vip/kube-vip:v1.3.2
+    # the secrets builder (manifests.deployment_secrets_builder): Python 3,
+    # its standard library only; multi-arch
+    secrets_builder: docker.io/library/python:3.14.9-slim-trixie
   pull_policy: "IfNotPresent"
 
 # manifests gates
@@ -666,22 +670,23 @@ manifests:
   secret_phase_runner: false
   # the gen-pki.sh tool as the Secret <fullname>-tools
   secret_tools: false
-  # for the release managing the cluster from a parent cluster: the CA as a
-  # kubernetes.io/tls Secret <fullname>-ca (e.g. for a cert-manager CA Issuer)
-  secret_ca_tls: false
-  # the admin client certificate as a kubernetes.io/tls Secret <fullname>-admin
-  # (tls.crt, tls.key, ca.crt) the kubeconfig of the parent is built from, one of:
-  # - secret_admin_tls: from certs.admin
-  # - cert_manager_admin: issued and renewed by cert-manager with the CA of
-  #   <fullname>-ca (needs secret_ca_tls or that Secret), see admin_credentials
-  secret_admin_tls: false
-  cert_manager_admin: false
   daemonset_masters: true
   daemonset_workers: true
   # the test pod of helm test (see checks.helm_test), its script is in the bin ConfigMap
   helm_test: true
   etcd_service: false
-  rbac: true
+  rbac_anchor: true
+
+  # for the release on a parent cluster (configmap_bin above has the script of
+  # the secrets builder)
+
+  # the secrets builder: the kubeconfig of the cluster into <fullname>-kubeconfig
+  # (key value) with an admin client certificate it issues with the CA
+  # <fullname>-ca (see admin_credentials), needs cluster_config.kubernetesVersion
+  deployment_secrets_builder: false
+  secret_kubeconfig: false
+  rbac_secrets_builder: false
+  secret_ca_tls: false
 
 bundle:
   # templates replacing the ones of the chart by their path, e.g.

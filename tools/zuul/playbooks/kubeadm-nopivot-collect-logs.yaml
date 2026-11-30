@@ -1,0 +1,59 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The No-Pivot gate: the objects of Flux on the parent, the objects and the
+# pod logs of the child cluster reached with its kubeconfig from the parent.
+# kubeadm-collect-logs.yaml collects the parent (the primary node) and the host
+# logs of all the nodes.
+---
+- hosts: primary
+  vars:
+    logs_dir: /tmp/logs
+  tasks:
+    - name: Get the objects of Flux on the parent
+      shell: |
+        dir="{{ logs_dir }}/nopivot"
+        mkdir -p "${dir}"
+        kubectl get helmreleases,helmcharts,helmrepositories -A -o yaml > "${dir}/flux-on-parent.yaml" 2>&1
+        # the errors of Flux are only in the events
+        kubectl get events -n kubeadm-child --sort-by=.lastTimestamp > "${dir}/flux-events.txt" 2>&1
+        true
+      args:
+        executable: /bin/bash
+      ignore_errors: true
+
+    - name: Get the objects and the pod logs of the child cluster
+      shell: |
+        export KUBECONFIG="${HOME}/kubeadm-gate/kubeconfig"
+        test -s "${KUBECONFIG}" || exit 0
+        dir="{{ logs_dir }}/nopivot/child"
+        mkdir -p "${dir}/pod-logs"
+        kubectl get nodes -o wide > "${dir}/nodes.txt" 2>&1
+        kubectl get pods -A -o wide > "${dir}/pods.txt" 2>&1
+        kubectl describe nodes > "${dir}/describe-nodes.txt" 2>&1
+        kubectl -n kube-system describe daemonsets,deployments,pods > "${dir}/describe-kube-system.txt" 2>&1
+        kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' \
+          | while read -r ns pod; do
+              kubectl -n "${ns}" logs "${pod}" --all-containers --prefix > "${dir}/pod-logs/${ns}-${pod}.txt" 2>&1
+            done
+        true
+      args:
+        executable: /bin/bash
+      ignore_errors: true
+
+    - name: Download the logs of the No-Pivot gate to the executor
+      synchronize:
+        src: "{{ logs_dir }}/nopivot"
+        dest: "{{ zuul.executor.log_root }}/{{ inventory_hostname }}"
+        mode: pull
+      ignore_errors: true
+...

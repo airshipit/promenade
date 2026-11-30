@@ -48,8 +48,10 @@ test "$(kubectl -n kube-system get pods -l component=etcd --no-headers | wc -l)"
 
 kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=300s
 kubectl -n kube-system rollout status deployment/coredns --timeout=300s
-kubectl -n kube-system wait --for=condition=Ready pods --all --timeout=300s \
-  --field-selector=status.phase!=Succeeded
+# the workloads, not a list of pods: kubectl wait hangs on a pod deleted
+# meanwhile (cilium-operator restarts the pods it doesn't manage)
+kubectl -n kube-system get daemonsets,deployments -o name \
+  | xargs -n1 kubectl -n kube-system rollout status --timeout=300s
 kubectl get pods -A -o wide
 
 # The PKI is issued by the provided CA (the only one in the values),

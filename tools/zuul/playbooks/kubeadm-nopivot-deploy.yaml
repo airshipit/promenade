@@ -1,0 +1,173 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# No-Pivot gate of the kubeadm chart: the primary node is a parent cluster,
+# the other nodes a child cluster with kube-vip (kubeadm_nodes, the VIP on
+# kubeadm_vip_arg), managed from the parent:
+#   1. the parent cluster: bootstrapped over ssh, Calico and the chart in
+#      kube-system (tools/deployment/kubeadm-nopivot/010-parent.sh), Flux on
+#      it with the chart of this checkout served on the parent (015-flux.sh)
+#   2. the release of the child on the parent, a HelmRelease of Flux: the
+#      kubeconfig of the child built by the secrets builder, the phase-runner
+#      scripts and the tools (020-child-release.sh)
+#   3. the provisioning of the child, simulated: a Job on the parent runs the
+#      scripts of that release on the nodes over ssh (030-provision.sh)
+#   4. Cilium and the chart deployed to the child by Flux on the parent with
+#      that kubeconfig (040-child.sh), smoke tests; the steps of the gate
+#      reach the child with it too
+#   5. the VIP moved to another control plane node, then the control plane
+#      lost and restored from an etcd snapshot, smoke tests
+#   6. abrupt rotation of the CAs, the API up, then down: the release on the
+#      parent issues a new kubeconfig, Flux applies the new PKI to the chart in
+#      the child with it (050-rotate.sh), smoke tests
+#   7. day 2 by Flux: a reconfiguration and an upgrade to the next Kubernetes
+#      minor version, the child first, then the release on the parent, smoke
+#      tests
+---
+- hosts: primary
+  any_errors_fatal: true
+  tasks:
+    - name: Generate the ssh key of the gate
+      command: ssh-keygen -t ed25519 -q -N "" -f "{{ ansible_env.HOME }}/.ssh/kubeadm-gate"
+      args:
+        creates: "{{ ansible_env.HOME }}/.ssh/kubeadm-gate.pub"
+
+    - name: Read the public ssh key of the gate
+      command: cat "{{ ansible_env.HOME }}/.ssh/kubeadm-gate.pub"
+      register: kubeadm_gate_ssh_key
+
+- hosts: all
+  any_errors_fatal: true
+  tasks:
+    - name: Authorize the ssh key of the gate
+      lineinfile:
+        path: "{{ ansible_env.HOME }}/.ssh/authorized_keys"
+        line: "{{ hostvars[groups['primary'][0]].kubeadm_gate_ssh_key.stdout }}"
+        create: true
+        mode: "0600"
+
+- hosts: primary
+  any_errors_fatal: true
+  vars:
+    kubeadm_vip_values:
+      vip:
+        init_argname: kube_vip
+        init_val: "{{ kubeadm_vip_arg }}"
+      kubeconfig:
+        controlPlaneEndpoint: "{{ kubeadm_vip_arg.split('|') | first }}:6443"
+    # the values of Cilium in the child on top of the reference orchestration
+    # (Calico): the pods restarted after an abrupt CA rotation
+    kubeadm_cni_values:
+      certs:
+        refresh_clients_selectors:
+          - k8s-app=cilium
+          - io.cilium/app=operator
+          - k8s-app=kube-dns
+          - k8s-app=kube-proxy
+          - component=kubernetes-kubeadm-anchor
+          - component=kubernetes-kubeadm-workers-anchor
+    # the steps reaching the child cluster, the shared scripts take its
+    # settings as the nodes file
+    kubeadm_child_env:
+      KUBECONFIG: "{{ ansible_env.HOME }}/kubeadm-gate/kubeconfig"
+      NODES: "{{ ansible_env.HOME }}/kubeadm-gate/child-settings.yaml"
+      NODES_FILE: "{{ ansible_env.HOME }}/kubeadm-gate/child-settings.yaml"
+  environment:
+    ORCHESTRATION: ca
+    VIP: kube_vip
+    VALUES: ./charts/kubeadm/overrides/reference/orchestration-ssh-ca.yaml
+  tasks:
+    - name: Create the work directories of the child and the parent
+      file:
+        path: "{{ ansible_env.HOME }}/{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - kubeadm-gate
+        - kubeadm-parent
+
+    - name: Generate the nodes of the parent
+      copy:
+        dest: "{{ ansible_env.HOME }}/kubeadm-parent/nodes.yaml"
+        content: "{{ {'nodes': kubeadm_parent_nodes} | to_nice_yaml }}"
+        mode: "0600"
+
+    - name: Generate the settings of the child (the nodes, the VIP, the CNI)
+      copy:
+        dest: "{{ ansible_env.HOME }}/kubeadm-gate/child-settings.yaml"
+        content: "{{ {'nodes': kubeadm_nodes} | combine(kubeadm_vip_values, kubeadm_cni_values) | to_nice_yaml }}"
+        mode: "0600"
+
+    - name: Bootstrap the parent cluster, deploy its catalog, install Flux on it
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/010-parent.sh
+        ./tools/deployment/kubeadm-nopivot/015-flux.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Deploy the release of the child on the parent, provision the child from it (simulated)
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/020-child-release.sh
+        SSH_USER="{{ ansible_user }}" ./tools/deployment/kubeadm-nopivot/030-provision.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Deploy Cilium and the chart to the child by Flux on the parent, test the child
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/040-child.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Move the VIP to another control plane node, lose the control plane and restore it from an etcd snapshot, test the child
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/046-vip-failover.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+        ./tools/deployment/kubeadm-ssh/047-ssh-etcd-restore.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Rotate the CAs of the child (the API up, then down) with a new kubeconfig from the parent, test the child
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/050-rotate.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+        API_DOWN=true ./tools/deployment/kubeadm-nopivot/050-rotate.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Reconfigure and upgrade the child by Flux (day 2), test it
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/060-reconfigure.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+        ./tools/deployment/kubeadm-nopivot/070-upgrade.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+...

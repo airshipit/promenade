@@ -19,7 +19,7 @@
 {{- end -}}
 {{- if ne $nodename "" -}}
 {{- range $archive := list "all-pernode" "ctrl-pernode" -}}
-{{- range $k,$v := get (get (get $mainDict "fs") $archive) $nodename -}}
+{{- range $k,$v := get (get (get $mainDict "fs") $archive) $nodename | default dict -}}
 {{- $_ := set $fs (print $archive "/" $k) $v -}}
 {{- end -}}
 {{- end -}}

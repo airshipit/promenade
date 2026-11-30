@@ -1625,10 +1625,10 @@ tools_error() {
 tools_check "the error of openssl is shown" tools_error
 rm -rf "${tools_dir}"
 
-# for a parent cluster: the CA and the admin client certificate as tls
-# Secrets, the admin one either from certs.admin or by cert-manager
+# for a parent cluster: the CA as a tls Secret and the secrets builder, which
+# builds the kubeconfig of the cluster with an admin certificate issued with it
 
-echo "[parent] tls secrets, cert-manager"
+echo "[parent] the CA secret, the secrets builder"
 parent_check() {
   local msg="$1"
   shift
@@ -1640,33 +1640,45 @@ parent_check() {
   fi
 }
 parent_dir=$(mktemp -d)
-parent_pki=(-f kubeadm/overrides/test/pki-ca.yaml -f kubeadm/overrides/test/pki-admin.yaml)
+parent_values=(-f kubeadm/overrides/test/pki-ca.yaml --set cluster_config.kubernetesVersion=v1.37.0
+  --set kubeconfig.controlPlaneEndpoint=10.0.0.10:6443 --set manifests.secret_ca_tls=true
+  --set manifests.secret_kubeconfig=true --set manifests.deployment_secrets_builder=true
+  --set manifests.rbac_secrets_builder=true)
 "${HELM:-helm}" template kubeadm kubeadm > "${parent_dir}/default.yaml"
-"${HELM:-helm}" template kubeadm kubeadm "${parent_pki[@]}" \
-  --set manifests.secret_ca_tls=true --set manifests.secret_admin_tls=true > "${parent_dir}/values.yaml"
-"${HELM:-helm}" template kubeadm kubeadm "${parent_pki[@]}" \
-  --set manifests.secret_ca_tls=true --set manifests.cert_manager_admin=true > "${parent_dir}/cert-manager.yaml"
+"${HELM:-helm}" template kubeadm kubeadm "${parent_values[@]}" > "${parent_dir}/parent.yaml"
 # the value of the yq expression on the object of the file is the expected one
 parent_eq() {
   [ "$("${YQ:-yq}" "select(.kind == \"$2\" and .metadata.name == \"$3\") | $4" "${parent_dir}/$1")" = "$5" ]
 }
 parent_absent() {
-  [ -z "$("${YQ:-yq}" 'select(.metadata.name == "kubeadm-service-ca" or .metadata.name == "kubeadm-service-admin") | .kind' "${parent_dir}/default.yaml")" ]
+  [ -z "$("${YQ:-yq}" 'select(.metadata.name == "kubeadm-service-ca" or .metadata.name == "kubeadm-service-kubeconfig" or .metadata.name == "kubeadm-service-secrets-builder") | .kind' "${parent_dir}/default.yaml")" ]
+}
+# the script of the secrets builder is valid Python
+parent_script() {
+  "${YQ:-yq}" 'select(.kind == "ConfigMap" and .metadata.name == "kubeadm-service-bin") | .data.build_secrets' \
+    "${parent_dir}/parent.yaml" > "${parent_dir}/build_secrets.py"
+  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "${parent_dir}/build_secrets.py"
 }
 parent_check "nothing by default" parent_absent
-parent_check "ca: tls secret" parent_eq values.yaml Secret kubeadm-service-ca .type kubernetes.io/tls
-parent_check "ca: certificate" parent_eq values.yaml Secret kubeadm-service-ca '.data["tls.crt"] | @base64d' ca-crt-placeholder
-parent_check "ca: key" parent_eq values.yaml Secret kubeadm-service-ca '.data["tls.key"] | @base64d' ca-key-placeholder
-parent_check "admin from values: tls secret" parent_eq values.yaml Secret kubeadm-service-admin .type kubernetes.io/tls
-parent_check "admin from values: certificate" parent_eq values.yaml Secret kubeadm-service-admin '.data["tls.crt"] | @base64d' admin-crt-placeholder
-parent_check "admin from values: key" parent_eq values.yaml Secret kubeadm-service-admin '.data["tls.key"] | @base64d' admin-key-placeholder
-parent_check "admin from values: ca" parent_eq values.yaml Secret kubeadm-service-admin '.data["ca.crt"] | @base64d' ca-crt-placeholder
-parent_check "cert-manager: issuer on the ca secret" parent_eq cert-manager.yaml Issuer kubeadm-service-ca .spec.ca.secretName kubeadm-service-ca
-parent_check "cert-manager: the same admin secret" parent_eq cert-manager.yaml Certificate kubeadm-service-admin .spec.secretName kubeadm-service-admin
-parent_check "cert-manager: issued by the issuer" parent_eq cert-manager.yaml Certificate kubeadm-service-admin .spec.issuerRef.name kubeadm-service-ca
-parent_check "cert-manager: group" parent_eq cert-manager.yaml Certificate kubeadm-service-admin '.spec.subject.organizations[0]' kubeadm:cluster-admins
-parent_check "cert-manager: client certificate" parent_eq cert-manager.yaml Certificate kubeadm-service-admin '.spec.usages[0]' "client auth"
-parent_check "cert-manager: no admin secret rendered" parent_eq cert-manager.yaml Secret kubeadm-service-admin .kind ""
+parent_check "no script by default" parent_eq default.yaml ConfigMap kubeadm-service-bin '.data | has("build_secrets")' false
+parent_check "ca: tls secret" parent_eq parent.yaml Secret kubeadm-service-ca .type kubernetes.io/tls
+parent_check "ca: certificate" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.crt"] | @base64d' ca-crt-placeholder
+parent_check "ca: key" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.key"] | @base64d' ca-key-placeholder
+parent_check "the kubeconfig secret without data" parent_eq parent.yaml Secret kubeadm-service-kubeconfig 'has("data")' false
+parent_check "secrets builder: the script" parent_script
+parent_check "secrets builder: the endpoint" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
+  '.data.build_secrets | test("ENDPOINT = \"10.0.0.10:6443\"")' true
+parent_check "secrets builder: the admin of admin_credentials" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
+  '.data.build_secrets | test("ORGANIZATIONS = \\[\"kubeadm:cluster-admins\"\\]")' true
+parent_check "secrets builder: the kubeadm of the cluster" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
+  '.data.build_secrets | test("KUBEADM_URL = \"https://dl.k8s.io/release/v1.37.0/bin/linux/\\$\\{arch\\}/\\$\\{name\\}\"")' true
+parent_check "secrets builder: unprivileged" parent_eq parent.yaml Deployment kubeadm-service-secrets-builder \
+  '(.spec.template.spec.securityContext.runAsNonRoot | tostring) + " " + .spec.template.spec.containers[0].securityContext.capabilities.drop[0] + " " + (.spec.template.spec.volumes | map(has("hostPath")) | any | tostring)' \
+  "true ALL false"
+parent_check "secrets builder: reads only the ca secret" parent_eq parent.yaml Role kubeadm-service-secrets-builder \
+  '.rules[0].resourceNames | join(",")' kubeadm-service-ca
+parent_check "secrets builder: writes only the kubeconfig secret" parent_eq parent.yaml Role kubeadm-service-secrets-builder \
+  '(.rules[1].resourceNames | join(",")) + " " + (.rules[1].verbs | join(","))' "kubeadm-service-kubeconfig get,patch"
 # the rendering fails with the message
 parent_fails() {
   local msg="$1" out
@@ -1674,12 +1686,10 @@ parent_fails() {
   out=$("${HELM:-helm}" template kubeadm kubeadm "$@" 2>&1) && return 1
   grep -q "${msg}" <<< "${out}"
 }
-parent_check "both admin secrets fail" parent_fails "enable one of them" "${parent_pki[@]}" \
-  --set manifests.secret_admin_tls=true --set manifests.cert_manager_admin=true
 parent_check "ca without certs fails" parent_fails "needs certs.ca.crt and certs.ca.key" \
   --set manifests.secret_ca_tls=true
-parent_check "admin without certs fails" parent_fails "needs certs.admin.crt" -f kubeadm/overrides/test/pki-ca.yaml \
-  --set manifests.secret_admin_tls=true
+parent_check "secrets builder without the version fails" parent_fails "needs cluster_config.kubernetesVersion" \
+  --set manifests.deployment_secrets_builder=true
 rm -rf "${parent_dir}"
 
 echo "[appVersion] the version the upgrade gate ends with"

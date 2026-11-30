@@ -32,7 +32,7 @@
         - airship-promenade-kubeadm-chart-test
         - airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
         - airship-promenade-kubeadm-ssh-haproxy-full-5nodes
-        - airship-promenade-kubeadm-ssh-kubevip-ca-5nodes
+        - airship-promenade-kubeadm-nopivot-kubevip-5nodes
         - airship-promenade-aircat-kubeadm-1node
         # commented out because it takes 55 minutes to complete
         # you can enable it if you want it here for your tests
