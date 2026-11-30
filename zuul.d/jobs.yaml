@@ -202,6 +202,9 @@
       # (040-deploy-catalog.sh)
       kubeadm_before_cni: true
       kubeadm_orchestration: ca
+      # README CHECK: true runs the Quick Start of the chart README instead of
+      # 030-ssh-bootstrap.sh (030-readme-quick-start.sh)
+      kubeadm_readme_check: false
 
 - job:
     name: airship-promenade-kubeadm-ssh-haproxy-full-5nodes
