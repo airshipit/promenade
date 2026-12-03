@@ -20,9 +20,11 @@ spec:
         - |-
           set -x
 
+          # learners ("..., true" in the last column) don't vote and don't serve clients yet
           external_member_count () {
               etcdctl member list \
                   | grep '\bstarted\b' \
+                  | grep -v ', true$' \
                   | grep -Ev "\\b(auxiliary-etcd-0|auxiliary-etcd-1)\\b" \
                   | wc -l
           }
@@ -81,8 +83,9 @@ spec:
             fi
           }
 
+          # kubeadm passes the endpoints as the --etcd-servers flag, not as ETCD_ENDPOINTS env
           aux_endpoint_present () {
-            awk '/- name: ETCD_ENDPOINTS/{getline; sub(/.*: "/, ""); sub(/".*/, ""); print}' /manifests/kube-apiserver.yaml \
+            sed -n 's/.*--etcd-servers=//p' /manifests/kube-apiserver.yaml \
                           | grep -E "\\b(12379|22379)\\b"
           }
 
