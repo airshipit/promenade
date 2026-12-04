@@ -31,10 +31,13 @@ https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-init/  */}}
 {{- if eq $nodenameFilter "" }}
   {{ tuple $envAll "templates/_configmap-bin.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" }}
   {{ tuple $envAll "templates/_secret-daemonset-fs.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" }}
-  {{/* for a parent cluster: the CA and the admin client certificate as tls Secrets */}}
+
+  {{/* for a parent cluster */}}
+  {{ tuple $envAll "templates/_rbac-secrets-builder.yaml" | include "kubeadm.bundle.template" }}
+  {{/* source for a parent cluster: the CA as a tls Secret */}}
   {{ tuple $envAll "templates/_secret-ca-tls.yaml" | include "kubeadm.bundle.template" }}
-  {{ tuple $envAll "templates/_secret-admin-tls.yaml" | include "kubeadm.bundle.template" }}
-  {{ tuple $envAll "templates/_cert-manager-admin.yaml" | include "kubeadm.bundle.template" }}
+  {{/* output for a parent cluster: the kubeconfig of the cluster with an admin client certificate issued with the CA */}}
+  {{ tuple $envAll "templates/_secret-kubeconfig.yaml" | include "kubeadm.bundle.template" }}
 
   {{/* these support patching: bundle.tpl."<template>.patch" (strategic merge patch).
        The --- stays here because kubeadm.bundle.patched_template renders them
@@ -47,6 +50,11 @@ https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-init/  */}}
   {{- if $envAll.Values.manifests.daemonset_workers }}
 ---
 {{ tuple $envAll "templates/_daemonset-workers.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.patched_template" }}
+  {{ end -}}
+
+  {{- if $envAll.Values.manifests.deployment_secrets_builder }}
+---
+{{ tuple $envAll "templates/_deployment-secrets-builder.yaml" $envAll | include "kubeadm.bundle.patched_template" }}
   {{ end -}}
 
   {{- if $envAll.Values.manifests.helm_test }}

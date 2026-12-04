@@ -162,7 +162,7 @@
       new CAs. Smoke tests after each step. Before the rotations a fault
       injection (not a user scenario): the etcd member of a control plane node
       is removed, its anchor joins it again. The restore of a lost control
-      plane is in airship-promenade-kubeadm-ssh-kubevip-ca-5nodes.
+      plane is in airship-promenade-kubeadm-nopivot-kubevip-5nodes.
     voting: true
     timeout: 7200
     nodeset: airship-promenade-5nodes-noble
@@ -224,20 +224,62 @@
       kubeadm_cni: cilium
 
 - job:
-    name: airship-promenade-kubeadm-ssh-kubevip-ca-5nodes
-    parent: airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
+    name: airship-promenade-kubeadm-nopivot-kubevip-5nodes
     description: |
-      The 5 node cluster of airship-promenade-kubeadm-ssh-haproxy-ca-5nodes
-      with kube-vip instead of haproxy: a static pod on the control plane nodes,
-      the leader announces the VIP of the control plane endpoint by ARP on the
-      overlay network, the workers reach the apiservers through it. The same
-      steps but the fault injection, plus the VIP moved to another control
-      plane node (the static pod of the leader taken away) and the loss of the
-      control plane: all the control plane nodes are reset after an etcd
-      snapshot and bootstrapped again with the etcd of the snapshot, the
-      workers reconnect. Day 2 upgrades kube-vip too.
+      No-Pivot: a parent cluster on the primary node (bootstrapped over ssh,
+      Calico and the chart in kube-system, Flux) and a child cluster on the
+      other 4 nodes (3 control plane nodes, a worker) managed from it by
+      Flux. The release of the child on the parent, a HelmRelease with the
+      chart of the change served on the parent, builds the kubeconfig of the
+      child (the secrets builder issues an admin client certificate with the
+      CA) and has the bootstrap scripts of its nodes; a Job on the parent
+      runs them over ssh instead of a provisioner (simulated provisioning).
+      Then Flux deploys Cilium and the chart to the child with that
+      kubeconfig. The child has kube-vip: a static pod on the control plane
+      nodes, the leader announces the VIP of the control plane endpoint by
+      ARP on the overlay network. The VIP moved to another control plane node
+      (the static pod of the leader taken away) and the loss of the control
+      plane (all the control plane nodes reset after an etcd snapshot,
+      bootstrapped again with the etcd of the snapshot). The abrupt rotation
+      of the CAs, the API up, then down: the release on the parent issues a
+      new kubeconfig, Flux applies the new PKI to the child with it. Day 2 by
+      Flux: a reconfiguration and an upgrade to the next Kubernetes minor
+      version, kube-vip upgraded too, the child first, then the release on the
+      parent. Smoke tests after each step.
+    voting: true
+    timeout: 7200
+    nodeset: airship-promenade-5nodes-noble
+    roles:
+      - zuul: openstack/openstack-helm
+      - zuul: zuul/zuul-jobs
+    required-projects:
+      - openstack/openstack-helm
+    files:
+      - ^charts/kubeadm/.*$
+      - ^tools/deployment/kubeadm/.*$
+      - ^tools/deployment/kubeadm-ssh/.*$
+      - ^tools/deployment/kubeadm-nopivot/.*$
+      - ^tools/zuul/playbooks/kubeadm-.*$
+      - ^zuul.d/.*$
+    pre-run:
+      - tools/zuul/playbooks/kubeadm-deploy-env.yaml
+    run:
+      - tools/zuul/playbooks/kubeadm-nopivot-deploy.yaml
+    post-run:
+      - tools/zuul/playbooks/kubeadm-collect-logs.yaml
+      - tools/zuul/playbooks/kubeadm-nopivot-collect-logs.yaml
     vars:
-      kubeadm_vip: kube_vip
+      helm_version: "4.1.1"
+      # the nodes on the zuul nodes (host) with their IPs on the vxlan overlay
+      # network: the parent, then the child, its first node runs kubeadm init
+      kubeadm_parent_nodes:
+        - {host: primary, name: kubeadm-parent, ip: 10.248.0.31, role: control-plane}
+      kubeadm_nodes:
+        - {host: node-1, name: kubeadm-cp-1, ip: 10.248.0.11, role: control-plane}
+        - {host: node-2, name: kubeadm-cp-2, ip: 10.248.0.12, role: control-plane}
+        - {host: node-3, name: kubeadm-cp-3, ip: 10.248.0.13, role: control-plane}
+        - {host: node-4, name: kubeadm-worker-1, ip: 10.248.0.21, role: worker}
+      overlay_network_bridge_ip: "{{ ((kubeadm_parent_nodes + kubeadm_nodes) | selectattr('host', 'equalto', inventory_hostname) | first).ip }}"
       # a free address of the overlay network and its bridge (deploy-env)
       kubeadm_vip_arg: "10.248.0.10|brvxlan"
 

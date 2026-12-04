@@ -25,6 +25,9 @@ set -exo pipefail
 
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i ${SSH_KEY}"
 MANIFEST=/etc/kubernetes/manifests/kube-vip.yaml
+# the VIP: the control plane endpoint of the kubeconfig of the gate
+VIP=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' | sed 's|^https://\([^:/]*\).*|\1|')
+test -n "${VIP}"
 
 # the node holding the VIP, empty while the API doesn't answer through it
 leader() {
@@ -51,6 +54,12 @@ until NEW_LEADER=$(leader) && [ -n "${NEW_LEADER}" ] && [ "${NEW_LEADER}" != "${
   sleep 1
 done
 kubectl get --raw /livez
+
+# The connections through the VIP to the old holder hang till the health checks
+# of their clients (~45s, a node goes Unknown meanwhile): the address is gone,
+# nothing resets them. Closed there (the VIP is their local address, of the
+# local clients too), they get a reset and reconnect through the new holder
+${SSH} "${LEADER_IP}" "sudo ss -K src ${VIP}"
 
 ${SSH} "${LEADER_IP}" "sudo mv /etc/kubernetes/kube-vip.yaml.failover ${MANIFEST}"
 # the mirror pod appears once kubelet starts the static pod again

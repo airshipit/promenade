@@ -16,7 +16,8 @@ The bootstrap uses `helm template`, which generates a bash wrapper for `kubeadm 
 * **rotate** the CAs (abruptly), the API alive or not, and roll them back;
 * **restore** a lost control plane from an etcd snapshot;
 * provide the **VIP** of the control plane endpoint, haproxy or kube-vip;
-* **check** the nodes and the whole cluster.
+* **check** the nodes and the whole cluster;
+* Optional: be **managed from a parent cluster** (No-Pivot) - the release there builds the kubeconfig of the cluster with an admin certificate issued with its CA (`manifests.deployment_secrets_builder`).
 
 See the [reference orchestrations](overrides/reference/README.md).
 
@@ -124,7 +125,6 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
 The chart has been in production for a year, and its core is stable. Below are the next steps and the wishlist, subject to change.
 
 ### Planned
-- **No-Pivot Mode:** management remains on the parent cluster instead of pivoting to self-hosted child management. The parent keeps the CA of the child in a Secret, cert-manager issues an admin certificate from it, and a CronJob of the chart builds the kubeconfig Secret of the child, again after every renewal; `secret_admin_tls` goes away. A gate: a single-node parent deploys a 4-node child, with a cloud-init simulation as the provisioner. Optionally, the certificates of the values as references to Secrets of the parent (behind a flag): the chart renders intermediate Secrets, and a Job or a small controller assembles the final ones from them, again when the referenced Secrets change.
 - **Phase Validation & Cross-Alignment:** Validate CLI arguments against `kubeadm` phase configurations to warn if parameters contradict each other across phases.
 
 ### Backlog

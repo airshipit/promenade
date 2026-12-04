@@ -1,0 +1,20 @@
+# The release of the child cluster on the parent cluster (020-child-release.sh),
+# on top of the values of the child: the kubeconfig of the child built by the
+# secrets builder, the phase-runner scripts of its nodes and the tools running
+# them (030-provision.sh). Nothing for the nodes of the parent.
+manifests:
+  configmap_bin: true
+  secret_daemonset_fs_all: false
+  secret_daemonset_fs_ctrl: false
+  secret_daemonset_fs_all_pernode: false
+  secret_daemonset_fs_ctrl_pernode: false
+  secret_phase_runner: true
+  secret_tools: true
+  daemonset_masters: false
+  daemonset_workers: false
+  helm_test: false
+  rbac_anchor: false
+  deployment_secrets_builder: true
+  secret_kubeconfig: true
+  rbac_secrets_builder: true
+  secret_ca_tls: true

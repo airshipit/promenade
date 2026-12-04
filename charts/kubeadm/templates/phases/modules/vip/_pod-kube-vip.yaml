@@ -60,11 +60,11 @@ spec:
         - name: vip_leasename
           value: plndr-cp-lock
         - name: vip_leaseduration
-          value: "5"
+          value: "15"
         - name: vip_renewdeadline
-          value: "3"
+          value: "10"
         - name: vip_retryperiod
-          value: "1"
+          value: "2"
         # not the legacy vip_address, which needs vip_subnet: kube-vip derives
         # the subnet of address itself (/32, /128)
         - name: address

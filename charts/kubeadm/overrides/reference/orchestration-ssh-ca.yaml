@@ -90,7 +90,10 @@
 # Environment: HELM, CHART_ARGS ("<release> <chart> -f <values>..."), SSH (the
 # command, the nodes are addressed by their ip), SUDO (empty for root),
 # PKI_VALUES (ssh-bootstrap.sh: the values file of the PKI, generated if it
-# doesn't exist, default values-pki.yaml).
+# doesn't exist, default values-pki.yaml), SCRIPTS_DIR (the scripts of the
+# nodes rendered already, e.g. the phase-runner Secrets of the release on a
+# parent cluster: <profile>/<node> or <profile>/script for all the nodes;
+# CHART_ARGS and PKI_VALUES aren't used then).
 
 network:
   pod_cidr: 10.97.0.0/16
@@ -494,7 +497,8 @@ bundle:
       {{- fail "ssh orchestration: no control plane node (templates/phases/modules/orchestration/_nodes.tpl)" -}}
       {{- end -}}
       HELM="${HELM:-helm}"
-      CHART_ARGS="${CHART_ARGS:?the values of the cluster: \"<release> <chart> -f <values>...\"}"
+      SCRIPTS_DIR="${SCRIPTS_DIR:-}"
+      [ -n "${SCRIPTS_DIR}" ] || CHART_ARGS="${CHART_ARGS:?the values of the cluster: \"<release> <chart> -f <values>...\"}"
       SSH="${SSH:-{{ .Values.orchestration.ssh }}}"
       SUDO="${SUDO-{{ .Values.orchestration.sudo }}}"
 
@@ -515,15 +519,21 @@ bundle:
       }
 
       # render_node <profile> <node> renders the script of the node to
-      # <node>-<profile>.sh, run_node runs the last rendered one (NODE_SCRIPT)
+      # <node>-<profile>.sh, or takes it from SCRIPTS_DIR, run_node runs the
+      # last one (NODE_SCRIPT)
       declare -A NODE_SCRIPT=()
       render_node() {
         local profile="$1" node="$2" file="${WORK_DIR}/$2-$1.sh"
-        # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
-        "${HELM}" template ${CHART_ARGS} \
-          --set manifests.secret_phase_runner=true --set phase_runner.string_data=false \
-          --set phase_runner.profile="${profile}" --set phase_runner.nodename="${node}" \
-          | sed -n 's/^ *script: *\(.*\)/\1/p' | base64 -d > "${file}"
+        if [ -n "${SCRIPTS_DIR}" ]; then
+          file="${SCRIPTS_DIR}/${profile}/${node}"
+          [ -s "${file}" ] || file="${SCRIPTS_DIR}/${profile}/script"
+        else
+          # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
+          "${HELM}" template ${CHART_ARGS} \
+            --set manifests.secret_phase_runner=true --set phase_runner.string_data=false \
+            --set phase_runner.profile="${profile}" --set phase_runner.nodename="${node}" \
+            | sed -n 's/^ *script: *\(.*\)/\1/p' | base64 -d > "${file}"
+        fi
         if [ ! -s "${file}" ]; then
           echo "${node}: the chart has no ${profile} script for the node" >&2
           exit 1
@@ -606,7 +616,7 @@ bundle:
         other ones join it. The workers are untouched, they reconnect: the PKI
         is the same
 
-      Environment: HELM, CHART_ARGS ("<release> <chart> -f <values>..."), SSH, SUDO, PKI_VALUES
+      Environment: HELM, CHART_ARGS ("<release> <chart> -f <values>..."), SSH, SUDO, PKI_VALUES, SCRIPTS_DIR
       EOF
         exit "${1:-0}"
       }
@@ -646,16 +656,19 @@ bundle:
       # the PKI of the cluster: gen-pki.sh of the chart if there is none yet,
       # the scripts of the nodes are rendered with it. Only the tools are
       # rendered (entrypoint.default is off): the values may need the PKI.
-      PKI_VALUES="${PKI_VALUES:-values-pki.yaml}"
-      if [ ! -s "${PKI_VALUES}" ]; then
-        echo "=== the PKI: gen-pki.sh of the chart to ${PKI_VALUES}"
-        # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
-        "${HELM}" template ${CHART_ARGS} --set manifests.secret_tools=true --set entrypoint.default=null \
-          | sed -n 's/^ *gen-pki.sh: *\(.*\)/\1/p' | base64 -d \
-          | bash -s -- --out-file "${PKI_VALUES}"
-        test -s "${PKI_VALUES}"
+      # The scripts of SCRIPTS_DIR have it already
+      if [ -z "${SCRIPTS_DIR}" ]; then
+        PKI_VALUES="${PKI_VALUES:-values-pki.yaml}"
+        if [ ! -s "${PKI_VALUES}" ]; then
+          echo "=== the PKI: gen-pki.sh of the chart to ${PKI_VALUES}"
+          # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
+          "${HELM}" template ${CHART_ARGS} --set manifests.secret_tools=true --set entrypoint.default=null \
+            | sed -n 's/^ *gen-pki.sh: *\(.*\)/\1/p' | base64 -d \
+            | bash -s -- --out-file "${PKI_VALUES}"
+          test -s "${PKI_VALUES}"
+        fi
+        CHART_ARGS="${CHART_ARGS} -f ${PKI_VALUES}"
       fi
-      CHART_ARGS="${CHART_ARGS} -f ${PKI_VALUES}"
 
       for node in "${TARGETS[@]}"; do
         render_node bootstrap "${node}"
