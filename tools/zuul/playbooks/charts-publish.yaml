@@ -1,0 +1,109 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Builds the published charts (tools/relnotes.py) whose current version
+# (tools/chart_version.sh) the Helm repo on tarballs.opendev.org is missing and
+# stages them with the merged index for publish-openstack-artifacts. Each
+# version carries its release notes in the artifacthub.io/changes annotation
+# (tools/chart_annotations.py). Adapted from openstack-helm
+# playbooks/charts-publish.yaml.
+#
+# The plan is taken from the published index rather than from the merged
+# change: the post pipeline drops the queue items superseded by newer merges,
+# so a chart missed by one run is built by the next one.
+
+- hosts: all
+  roles:
+    - ensure-pip
+    - ensure-helm
+
+  vars:
+    virtualenv: "{{ ansible_user_dir }}/venv"
+    published_index: "{{ ansible_user_dir }}/published-index.yaml"
+    package_dir: "{{ ansible_user_dir }}/chart-packages"
+    charts_to_build: "{{ chart_publish_plan.stdout_lines | default([]) }}"
+    published_index_exists: "{{ _published_index.status_code | default(-1) == 200 }}"
+    # Only set this to bootstrap a chart repo which has no index yet. It just
+    # allows the fetch of the index to 404, the index is then made of the
+    # charts built here only, so it must not stay set once the repo exists: a
+    # transient 404 would replace the published index.
+    chart_index_bootstrap: false
+
+  tasks:
+    - name: Install PyYAML
+      pip:
+        name: PyYAML
+        virtualenv: "{{ virtualenv }}"
+        virtualenv_command: "{{ ensure_pip_virtualenv_command }}"
+
+    - name: Download the published index
+      register: _published_index
+      failed_when:
+        - _published_index.status_code | default(-1) != 200
+        - not (_published_index.status_code | default(-1) == 404 and chart_index_bootstrap)
+      get_url:
+        url: "https://tarballs.opendev.org/{{ zuul.project.name }}/index.yaml"
+        dest: "{{ published_index }}"
+
+    - name: Work out which charts the index is missing
+      command: >-
+        tools/chart_publish_plan.sh {{ base_version }}
+        {{ published_index if published_index_exists | bool else '' }}
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+      register: chart_publish_plan
+      changed_when: false
+
+    - name: Display charts to build
+      debug:
+        msg: "Charts to build: {{ charts_to_build }}"
+
+    # Packaged straight into a staging directory so that the index is built
+    # from exactly the tarballs which are about to be uploaded.
+    - name: Build each chart the index is missing
+      shell: |
+        set -ex
+        {{ virtualenv }}/bin/python tools/chart_annotations.py \
+          --charts {{ item.split() | first }} --base-version {{ base_version }}
+        helm package charts/{{ item.split() | first }} \
+          --version {{ item.split() | last }} --destination {{ package_dir }}
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+      loop: "{{ charts_to_build }}"
+
+    # publish-openstack-artifacts uploads this directory without creating it,
+    # so it has to exist even on the runs which had nothing to build.
+    - name: Ensure the artifact directory exists
+      file:
+        path: "{{ zuul.executor.work_root }}/artifacts/"
+        state: directory
+      delegate_to: localhost
+
+    - name: Stage the built charts for publishing
+      when: charts_to_build | length > 0
+      block:
+        - name: Index the built charts
+          command: >-
+            helm repo index {{ package_dir }}
+            {{ ('--merge ' + published_index) if published_index_exists | bool else '' }}
+            --url https://tarballs.opendev.org/{{ zuul.project.name }}
+
+        - name: Copy the built charts and the index to artifacts
+          synchronize:
+            mode: pull
+            src: "{{ package_dir }}/"
+            dest: "{{ zuul.executor.work_root }}/artifacts/"
+            verify_host: true
+            owner: no
+            group: no
+...

@@ -41,12 +41,14 @@ etc.
 
 The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gates deploy: CRI-O, haproxy, the CAs only in the values. Its header lists what the host and the nodes need.
 
-1. Make a working directory and get the chart into it:
+1. Make a working directory and get the chart into it, with the override of this example (the chart ships the reference overrides as examples):
 
    ```bash
    mkdir cluster && cd cluster
-   # TODO: download the archive of the chart instead, once it's published
-   git clone https://opendev.org/airship/promenade
+   # the latest version of the chart
+   helm pull kubeadm --repo https://tarballs.opendev.org/airship/promenade
+   mv kubeadm-*.tgz kubeadm.tgz
+   tar -xzf kubeadm.tgz --strip-components=3 kubeadm/overrides/reference/orchestration-ssh-ca.yaml
    ```
 
 2. Describe the nodes in `nodes.yaml`:
@@ -77,7 +79,7 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
 
    ```bash
    # the chart and its values
-   ARGS="kubeadm ./promenade/charts/kubeadm -f nodes.yaml -f ./promenade/charts/kubeadm/overrides/reference/orchestration-ssh-ca.yaml"
+   ARGS="kubeadm ./kubeadm.tgz -f nodes.yaml -f ./orchestration-ssh-ca.yaml"
    # render the bootstrap tool
    helm template ${ARGS} --set manifests.secret_tools=true --set entrypoint.default=null \
      | sed -n 's/^ *ssh-bootstrap.sh: *\(.*\)/\1/p' | base64 -d > ssh-bootstrap.sh
@@ -118,7 +120,7 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
      kubernetesVersion: vX.Y.Z
    ```
 
-   then apply them on top of the values of the release: `helm upgrade kubeadm ./promenade/charts/kubeadm --namespace kube-system --reuse-values -f values.yaml`.
+   then apply them on top of the values of the release: `helm upgrade kubeadm ./kubeadm.tgz --namespace kube-system --reuse-values -f values.yaml`.
 
 ## Roadmap
 

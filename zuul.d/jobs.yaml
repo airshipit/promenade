@@ -87,6 +87,39 @@
       - ^Makefile$
 
 - job:
+    name: airship-promenade-release-notes
+    description: |
+      The release notes of the published charts (tools/relnotes.py): the
+      unit tests of the tooling, the Changelog trailers of the commit message
+      (tools/check_commit_message.py) and the artifacthub.io/changes
+      annotation rendered without writing Chart.yaml.
+    run:
+      - tools/zuul/playbooks/release-notes.yaml
+    timeout: 1800
+    nodeset: airship-promenade-single-node-noble
+    roles:
+      - zuul: zuul/zuul-jobs
+
+- job:
+    name: airship-promenade-publish-charts
+    parent: publish-openstack-artifacts
+    description: |
+      Builds the published charts whose current version the Helm repo on
+      tarballs.opendev.org/airship/promenade is missing, with their release
+      notes in the artifacthub.io/changes annotation, and publishes them with
+      the merged index.
+    run:
+      - tools/zuul/playbooks/charts-publish.yaml
+    timeout: 3600
+    nodeset: airship-promenade-single-node-noble
+    roles:
+      - zuul: zuul/zuul-jobs
+    vars:
+      helm_version: "4.2.2"
+      # the repo has no index yet: drop it once the first publication is done
+      chart_index_bootstrap: true
+
+- job:
     name: airship-promenade-aircat-kubeadm-1node
     description: |
       Deploy the treasuremap aircat site (single node) with the charts of

@@ -58,7 +58,9 @@ text = open(readme).read()
 text = text[text.index("### Quick Start"):]
 text = text[:re.search(r"^## ", text, re.M).start()]
 subs = {
-    "git clone https://opendev.org/airship/promenade": "git clone " + src + " promenade",
+    # the chart of the change packaged, not the published one
+    "helm pull kubeadm --repo https://tarballs.opendev.org/airship/promenade":
+        "helm package " + src + "/charts/kubeadm",
     "/orchestration-ssh-ca.yaml\"": "/orchestration-ssh-ca.yaml -f " + day1 + "\"",
 }
 used = set()

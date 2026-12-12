@@ -15,7 +15,9 @@
 apiVersion: v1
 description: A chart for managing Kubernetes cluster via Kubeadm
 name: kubeadm
-version: 0.1.0
+# the base of the series: the published versions are computed from it and the
+# git history (tools/chart_version.sh)
+version: 2026.2.0
 # the version the upgrade gate ends with
 # (tools/deployment/kubeadm/day2/upgrade.yaml, checked by test.sh)
 appVersion: v1.37.0

@@ -1,6 +1,7 @@
 .helmignore
 .gitignore
-overrides/
+# the test overrides, the reference ones ship with the chart
+overrides/test/
 # documentation
 *.md
 # everything for testing of day1
