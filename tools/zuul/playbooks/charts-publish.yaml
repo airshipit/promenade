@@ -32,11 +32,6 @@
     package_dir: "{{ ansible_user_dir }}/chart-packages"
     charts_to_build: "{{ chart_publish_plan.stdout_lines | default([]) }}"
     published_index_exists: "{{ _published_index.status_code | default(-1) == 200 }}"
-    # Only set this to bootstrap a chart repo which has no index yet. It just
-    # allows the fetch of the index to 404, the index is then made of the
-    # charts built here only, so it must not stay set once the repo exists: a
-    # transient 404 would replace the published index.
-    chart_index_bootstrap: false
 
   tasks:
     - name: Install PyYAML
@@ -45,11 +40,16 @@
         virtualenv: "{{ virtualenv }}"
         virtualenv_command: "{{ ensure_pip_virtualenv_command }}"
 
+    # chart_index_bootstrap (a job variable, not defined here: the variables of
+    # the play would override it) only bootstraps a chart repo which has no
+    # index yet. It just allows the fetch of the index to 404, the index is
+    # then made of the charts built here only, so it must not stay set once
+    # the repo exists: a transient 404 would replace the published index.
     - name: Download the published index
       register: _published_index
       failed_when:
         - _published_index.status_code | default(-1) != 200
-        - not (_published_index.status_code | default(-1) == 404 and chart_index_bootstrap)
+        - not (_published_index.status_code | default(-1) == 404 and chart_index_bootstrap | default(false))
       get_url:
         url: "https://tarballs.opendev.org/{{ zuul.project.name }}/index.yaml"
         dest: "{{ published_index }}"
