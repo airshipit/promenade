@@ -116,8 +116,6 @@
       - zuul: zuul/zuul-jobs
     vars:
       helm_version: "4.2.2"
-      # the repo has no index yet: drop it once the first publication is done
-      chart_index_bootstrap: true
 
 - job:
     name: airship-promenade-aircat-kubeadm-1node
