@@ -227,6 +227,14 @@ checks:
   # seconds, 5 minutes as the kubeadm timeouts, because on a joining node
   # kubelet pulls the images and starts the static pod of the VIP first
   attempts: 150
+  # the static pods check_static_pods checks, absent manifests are skipped
+  static_pods:
+    - etcd
+    - kube-apiserver
+    - kube-controller-manager
+    - kube-scheduler
+    - haproxy
+    - kube-vip
   # helm test (manifests.helm_test) runs a pod on a control plane node that
   # waits for the anchors and checks the cluster through the API
   helm_test:
@@ -537,6 +545,8 @@ anchor:
     # the node is drained before the restart of kubelet (and the runtime) and
     # uncordoned after it
     kubelet_drain: true
+    # seconds before the checks after a kubelet restarts static pods or a kubeadm action
+    kubelet_settle_delay: 30
 
 phase_runner:
   compress_fs: tar
@@ -584,10 +594,11 @@ phase_runner:
       # kubeadm with the given arguments (default: init), then the kubelet
       # configuration of the chart again
       - kubeadm_run
-      # records the kubelet and kubeadm files the node runs with, so the first
-      # pass of the reconcile doesn't apply them again
+      # records the kubelet, kubeadm and apiserver files the node runs with, so
+      # the first pass of the reconcile doesn't apply them again
       - kubelet_mark_applied
       - kubeadm_mark_applied
+      - kubeapiserver_mark_applied
       # the node checks
       - check_run
       # etcdutl and etcdctl of binaries.etcd on the node (etcd_restore installs
@@ -626,9 +637,10 @@ phase_runner:
       - static_pods_stop
       - cri_restart
       - kubelet_start
-      # records the kubelet files the node runs with, the kubeadm ones aren't
-      # applied by the script
+      # records the kubelet and apiserver files the node runs with, the kubeadm
+      # ones aren't applied by the script
       - kubelet_mark_applied
+      - kubeapiserver_mark_applied
       # the node checks
       - check_run
       # on a control plane node: updates the CA in cluster-info and lets the
@@ -742,6 +754,12 @@ deprecated:
       - /etc/kubernetes/kubeconfig
       - /etc/kubernetes/pki/cluster-ca.pem
       - /opt/kubernetes/bin/kubelet
+  # a new worker joined by the join script of Airship: the reconcile waits
+  # until the script removes /etc/kubernetes/admin and kubectl on exit. Never
+  # ends with leave_kubectl=true of the script. Deprecated: to be removed with
+  # the join of Airship
+  wait_airship_join:
+    enabled: true
   # the preStop hook of the anchor pods of the previous release
   # (/tmp/bin/pre_stop of the bin ConfigMap): they stop their reconcile pass
   # with it when the upgrade replaces them. Deprecated: false once the

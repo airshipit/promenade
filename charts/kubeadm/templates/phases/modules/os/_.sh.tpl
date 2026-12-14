@@ -11,7 +11,7 @@
 # them
 os_setup() {
   swapoff -a
-  sed "${SED_INPLACE[@]}" '/^[^#].* swap / s/^/#/' "${ROOTFS}/etc/fstab"
+  sed "${SED_INPLACE[@]}" '/^[^#].*[[:space:]]swap[[:space:]]/ s/^/#/' "${ROOTFS}/etc/fstab"
   if os_sync_rc; then
     systemctl restart systemd-modules-load.service
     sysctl --system

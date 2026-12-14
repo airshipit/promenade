@@ -69,13 +69,15 @@ _check_mirror_pod() {
 }
 
 # checks that the API shows the static pods of the node as they run, e.g.
-# after a restore from a snapshot with the mirror pods of the old ones. A pod
-# is named as its manifest, as the ones of kubeadm and the VIP
+# after a restore from a snapshot with the mirror pods of the old ones. Checks
+# the pods of checks.static_pods, each named as its manifest. The kubelet runs
+# no pod for an empty manifest, e.g. the ones Airship left truncated
 check_static_pods() {
-  local manifest pod
-  for manifest in "${ROOTFS}"/etc/kubernetes/manifests/*.yaml; do
-    [ -f "${manifest}" ] || continue
-    pod="$(basename "${manifest}" .yaml)-${NODE_NAME}"
+  local name manifest pod
+  for name in {{ $envAll.Values.checks.static_pods | join " " }}; do
+    manifest="${ROOTFS}/etc/kubernetes/manifests/${name}.yaml"
+    [ -s "${manifest}" ] || continue
+    pod="${name}-${NODE_NAME}"
     if check_attempts _check_mirror_pod "${pod}" "${manifest}"; then
       check_result OK static-pods "${pod}"
     else

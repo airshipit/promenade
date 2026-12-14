@@ -20,7 +20,8 @@ echo "[MOCK ${0##*/}] ${0##*/} $@" >> "${ROOTFS}/mock_calls.log"
 EOF
   done
   mkdir -p "${ROOTFS}/etc"
-  echo "/swap.img none swap sw 0 0" > "${ROOTFS}/etc/fstab"
+  # curtin separates the fields with tabs
+  printf '/swap.img\tnone\tswap\tsw\t0\t0\n/swap2.img none swap sw 0 0\n' > "${ROOTFS}/etc/fstab"
 
   # systemctl
   cat << 'EOF' > "${test_bin}/systemctl"
@@ -312,6 +313,8 @@ assert_file_exists "${ROOTFS}/etc/default/kubelet"
 assert_logged "systemd-modules-load"           "Kernel modules loaded"
 assert_logged "sysctl --system"                 "Network sysctl applied"
 assert_logged "swapoff"                         "Swap disabled"
+assert_content_matches "${ROOTFS}/etc/fstab" $'^#/swap\.img\t' "Swap with tabs commented out in fstab"
+assert_content_matches "${ROOTFS}/etc/fstab" '^#/swap2\.img ' "Swap with spaces commented out in fstab"
 assert_logged "kubeadm init"                    "Init called"
 
 assert_before "swapoff"          "kubeadm init" "Swap disabled BEFORE kubeadm init"

@@ -3,31 +3,31 @@
 
 #!define: reconcile
 #!needs: KUBERNETES_DIR
-#!needs: apiserver_files_sha256
-#!needs: apiserver_restart
-#!needs: apiserver_wait_ready
 #!needs: binaries_sync_rc
 #!needs: certs_sync
 #!needs: cri_sync_rc
-#!needs: k8s_files_sha256
 #!needs: kubeadm_action
 #!needs: kubeadm_action_required_rc
 #!needs: kubeadm_cleanup_upgrade_backups
 #!needs: kubeadm_mark_applied
 #!needs: kubeadm_node_config
 #!needs: kubeadm_sync
+#!needs: kubeapiserver_mark_applied
+#!needs: kubeapiserver_restart
+#!needs: kubeapiserver_restart_required_rc
+#!needs: kubeapiserver_wait_ready
 #!needs: kubeconfig_sync
 #!needs: kubelet_mark_applied
 #!needs: kubelet_restart_by_job
-#!needs: node_drain
-#!needs: node_uncordon
 #!needs: kubelet_sync_rc
+#!needs: node_drain
 #!needs: node_info_field
 #!needs: node_info_load
 #!needs: node_info_update
+#!needs: node_uncordon
+#!needs: reconcile_wait_rebootstrap
 #!needs: service_restart_by_job
 #!needs: wait_apiservers_upgraded
-#!needs: reconcile_wait_rebootstrap
 # applies the chart to the node, upgrading Kubernetes on it when the version
 # changes and repairing its control plane, then waits for the next change and
 # returns, the anchor restarts with a new pass
@@ -37,7 +37,6 @@ reconcile() {
   local kubelet_restart_required=false
   local node_drained=false
   local kubeadm_action_required=false
-  local apiserver_files_before k8s_files_before
   local restarted=false
   local tmp_dir rc
   local target_k8s_version={{ ($envAll.Values.cluster_config).kubernetesVersion | default "" | quote }}
@@ -47,6 +46,11 @@ reconcile() {
 
   # first, because the backups of failed passes may have filled the disk
   kubeadm_cleanup_upgrade_backups
+
+{{- if $envAll.Values.deprecated.wait_airship_join.enabled }}
+  # on a new worker the join script of Airship removes kubectl when it ends
+  [ "${NODE_ROLE}" == "master" ] || wait_airship_join #!needs: wait_airship_join
+{{- end }}
 
 {{- if $envAll.Values.anchor.reconcile.ca_guard }}
   # don't go further if the new CA is different, because the reconcile isn't
@@ -101,9 +105,6 @@ reconcile() {
     cri_restart_required=true
   fi
 
-  # the anchor is ready only after a pass that didn't change the node
-  k8s_files_before="$(k8s_files_sha256)"
-
   kubeconfig_sync
 
   # Kubelet update
@@ -111,14 +112,15 @@ reconcile() {
   [ "${NODE_ROLE}" == "master" ] || wait_apiservers_upgraded "${target_k8s_version}"
   binaries_sync_rc kubelet && kubelet_restart_required={{ $envAll.Values.anchor.reconcile.kubelet_restart }}
 
-  # the apiserver restarts if the sync changed its files
-  apiserver_files_before="$(apiserver_files_sha256)"
-
   certs_sync
   kubeadm_sync
 
-  if [ "$(apiserver_files_sha256)" != "${apiserver_files_before}" ]; then
-    apiserver_restart
+  # the apiserver restarts if the files the chart writes for it aren't applied
+  # yet. The node keeps what is applied: a pass that dies before the restart
+  # leaves it to the next
+  if kubeapiserver_restart_required_rc "${node_info}"; then
+    kubeapiserver_restart
+    kubeapiserver_mark_applied
     restarted=true
   fi
 
@@ -183,7 +185,7 @@ reconcile() {
   if [[ "${kubeadm_action_required}" == true ]]; then
     kubeadm_action "${node_info}"
     # kubeadm join or upgrade recreates the static pods of the control plane
-    apiserver_wait_ready
+    kubeapiserver_wait_ready
     kubeadm_mark_applied
     node_info=$(node_info_load)
   fi
@@ -195,7 +197,7 @@ reconcile() {
     if [[ "${cri_restart_required}" == true ]]; then
       service_restart_by_job {{ $envAll.Values.cri.service | quote }}
       # the static pods of the control plane restart with the runtime
-      apiserver_wait_ready
+      kubeapiserver_wait_ready
       node_info_update cri_restart ""
     fi
     if [[ "${kubelet_restart_required}" == true ]]; then
@@ -216,13 +218,9 @@ reconcile() {
   vip_sync #!needs: vip_sync
 {{- end }}
 
-  # the restarts a change causes come after the pass, e.g. etcd and then the
-  # apiserver after a new etcd manifest: the next pass, in the same container,
-  # decides if the anchor is ready
-  if [[ "${restarted}" == true || "$(k8s_files_sha256)" != "${k8s_files_before}" ]]; then
-    echo "the pass changed the node, the next pass decides if the anchor is ready"
-    [ -e "${RECONCILE_DIR}/stop" ] && return 0
-    exec "${BASH}" "$0"
+  # kubelet restarts the affected static pods after the change
+  if [[ "${restarted}" == true || "${kubeadm_action_required}" == true ]]; then
+    sleep {{ $envAll.Values.anchor.reconcile.kubelet_settle_delay | int }}
   fi
 
 {{- if $envAll.Values.anchor.reconcile.checks }}

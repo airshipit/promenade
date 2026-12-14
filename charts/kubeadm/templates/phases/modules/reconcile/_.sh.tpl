@@ -15,9 +15,10 @@ RECONCILE_DIR={{ $envAll.Values.anchor.reconcile.host_dir | quote }}
 
 #!define: NODE_INFO_ANNOTATIONS
 # the annotations that keep the state of the node (node_info_*)
-# the checksums of the kubeadm and kubelet files the node runs with
+# the checksums of the kubeadm, kubelet and apiserver files the node runs with
 KUBEADM_CFG_ANNOTATION="last-applied-kubeadm-cfg-sha256"
 KUBELET_CFG_ANNOTATION="last-applied-kubelet-cfg-sha256"
+KUBEAPISERVER_CFG_ANNOTATION="last-applied-kubeapiserver-cfg-sha256"
 # set while the anchor keeps the node drained to restart kubelet
 KUBELET_RESTART_ANNOTATION="kubelet-restarting"
 # set from the install of the runtime till its restart
@@ -29,14 +30,14 @@ CRI_SOCKET_ANNOTATION="kubeadm.alpha.kubernetes.io/cri-socket"
 #!needs: NODE_INFO_ANNOTATIONS
 # prints the state of the node from the API, node_info_field reads its fields
 node_info_load() {
-  kubectl get node "${NODE_NAME}" -o jsonpath="{.metadata.annotations.${KUBEADM_CFG_ANNOTATION}}|{.metadata.annotations.${KUBELET_CFG_ANNOTATION}}|{.metadata.annotations.${CRI_SOCKET_ANNOTATION}}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.${KUBELET_RESTART_ANNOTATION}}|{.metadata.annotations.${CRI_RESTART_ANNOTATION}}"
+  kubectl get node "${NODE_NAME}" -o jsonpath="{.metadata.annotations.${KUBEADM_CFG_ANNOTATION}}|{.metadata.annotations.${KUBELET_CFG_ANNOTATION}}|{.metadata.annotations.${CRI_SOCKET_ANNOTATION}}|{.status.nodeInfo.kubeletVersion}|{.metadata.labels.kubernetes-etcd}|{.metadata.annotations.${KUBELET_RESTART_ANNOTATION}}|{.metadata.annotations.${CRI_RESTART_ANNOTATION}}|{.metadata.annotations.${KUBEAPISERVER_CFG_ANNOTATION}}"
 }
 
 #!define: node_info_field
 # prints the field $2 of the state of the node $1 from node_info_load
 node_info_field() {
-  local kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart
-  IFS='|' read -r kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart <<< "$1"
+  local kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart kubeapiserver_applied
+  IFS='|' read -r kubeadm_applied kubelet_applied cri_socket kubelet_version etcd kubelet_restarting cri_restart kubeapiserver_applied <<< "$1"
   case "$2" in
     kubeadm_applied) echo "${kubeadm_applied}" ;;
     kubelet_applied) echo "${kubelet_applied}" ;;
@@ -45,6 +46,7 @@ node_info_field() {
     etcd) echo "${etcd}" ;;
     kubelet_restarting) echo "${kubelet_restarting}" ;;
     cri_restart) echo "${cri_restart}" ;;
+    kubeapiserver_applied) echo "${kubeapiserver_applied}" ;;
     *) echo "node_info_field: unknown field $2" >&2; exit 1 ;;
   esac
 }
@@ -61,6 +63,7 @@ node_info_update() {
     cri_socket) annotation="${CRI_SOCKET_ANNOTATION}" ;;
     kubelet_restarting) annotation="${KUBELET_RESTART_ANNOTATION}" ;;
     cri_restart) annotation="${CRI_RESTART_ANNOTATION}" ;;
+    kubeapiserver_applied) annotation="${KUBEAPISERVER_CFG_ANNOTATION}" ;;
     *) echo "node_info_update: the field $1 isn't written by the reconcile" >&2; exit 1 ;;
   esac
   if [ -n "$2" ]; then
@@ -136,7 +139,7 @@ node_uncordon() {
 }
 
 #!define: kubelet_restart_by_job
-#!needs: apiserver_wait_ready, service_restart_by_job
+#!needs: kubeapiserver_wait_ready, service_restart_by_job
 # restarts kubelet by a job, then waits for kubelet to report the node, checks
 # its version and on a control plane node waits for the static pods
 kubelet_restart_by_job() {
@@ -150,7 +153,7 @@ kubelet_restart_by_job() {
   sleep 1
   service_restart_by_job kubelet.service
   # a new kubelet restarts the static pods of the control plane
-  apiserver_wait_ready
+  kubeapiserver_wait_ready
 
   # the restarted kubelet updates the heartbeat of the node conditions, the
   # lease is renewed in between too
@@ -247,6 +250,39 @@ kubelet_restart_required_rc() {
   local applied
   applied=$(node_info_field "$1" kubelet_applied)
   [[ -z "${applied}" || "${applied}" != "$(_kubelet_files_sha256)" ]]
+}
+
+#!define: _kubeapiserver_files_sha256
+#!needs: _groups_sha256
+# prints the checksum of the files certs_sync and kubeadm_sync write for the
+# apiserver: the certificates and its configurations. The apiserver reloads
+# only some of them by itself
+_kubeapiserver_files_sha256() {
+  _groups_sha256 "${ROOTFS}" "${NODE_ROLE}" _pkipub _pkipriv _etcdpub _etcdpriv _kubeadmapiserver
+}
+
+#!define: kubeapiserver_mark_applied
+#!needs: node_info_update_wait, _kubeapiserver_files_sha256
+# records the checksum of the apiserver files in the node info as applied on a
+# control plane node. Uses kubelet.conf unless KUBECONFIG is set
+kubeapiserver_mark_applied() {
+  if [ "${NODE_ROLE}" != "master" ]; then
+    echo "the apiserver runs on the control plane nodes only"
+    return 0
+  fi
+  KUBECONFIG="${KUBECONFIG:-${ROOTFS}/etc/kubernetes/kubelet.conf}" node_info_update_wait kubeapiserver_applied "$(_kubeapiserver_files_sha256)"
+}
+
+#!define: kubeapiserver_restart_required_rc
+#!needs: _kubeapiserver_files_sha256, node_info_field
+# 0 if the apiserver files of the values aren't applied on the control plane
+# node yet, 1 if they are or the node isn't a control plane one. $1 is the
+# state of the node from node_info_load
+kubeapiserver_restart_required_rc() {
+  local applied
+  [ "${NODE_ROLE}" == "master" ] || return 1
+  applied=$(node_info_field "$1" kubeapiserver_applied)
+  [[ -z "${applied}" || "${applied}" != "$(_kubeapiserver_files_sha256)" ]]
 }
 
 #!define: kubeadm_action
@@ -373,12 +409,16 @@ kubeadm_action() {
 # version, as the version skew policy requires. Each apiserver is asked
 # directly because through the VIP only one of them answers
 wait_apiservers_upgraded() {
-  local target endpoints endpoint versions
+  local target endpoints endpoint versions rc
   target=$(echo "${1#v}" | cut -d . -f 1-2)
   while true; do
+    rc=0
+    endpoints=$(kubectl get pods -n kube-system -l component=kube-apiserver \
+        -o jsonpath='{range .items[*]}{.metadata.annotations.kubeadm\.kubernetes\.io/kube-apiserver\.advertise-address\.endpoint}{"\n"}{end}') || rc=$?
+    # kubectl isn't found, it isn't the API to wait for
+    [ "${rc}" -ne 127 ] || return "${rc}"
     # the API is away while the apiservers restart
-    if ! endpoints=$(kubectl get pods -n kube-system -l component=kube-apiserver \
-        -o jsonpath='{range .items[*]}{.metadata.annotations.kubeadm\.kubernetes\.io/kube-apiserver\.advertise-address\.endpoint}{"\n"}{end}'); then
+    if [ "${rc}" -ne 0 ]; then
       echo "waiting for the apiservers to be upgraded to ${target}: the API isn't available"
       sleep 30
       continue
@@ -431,37 +471,13 @@ static_pods_stop() {
   done
 }
 
-#!define: apiserver_files_sha256
-# prints the checksums of the files on the command line of the apiserver, such
-# as certificates, keys and configurations, nothing if the node doesn't run it
-apiserver_files_sha256() {
-  local manifest="${ROOTFS}${KUBERNETES_DIR}/manifests/kube-apiserver.yaml" file
-  [ -f "${manifest}" ] || return 0
-  for file in $(sed -n 's/^ *- --[^=]*=\(\/[^,]*\)$/\1/p' "${manifest}"); do
-    [ -f "${ROOTFS}${file}" ] && sha256sum "${ROOTFS}${file}"
-  done
-  return 0
-}
-
-#!define: k8s_files_sha256
-#!needs: KUBERNETES_DIR
-# prints the checksums of the files of Kubernetes on the node: the static pods,
-# their certificates and configurations. Left out: the backups of kubeadm and
-# the haproxy config, which haproxy takes without a restart and the loop of
-# the reconcile updates between the passes
-k8s_files_sha256() {
-  find "${ROOTFS}${KUBERNETES_DIR}" \
-    \( -path "${ROOTFS}${KUBERNETES_DIR}/tmp" -o -path "${ROOTFS}{{ $envAll.Values.haproxy.host_config_dir }}" \) -prune \
-    -o -type f -exec sha256sum {} + | sort
-}
-
-#!define: apiserver_wait_ready
+#!define: kubeapiserver_wait_ready
 #!needs: static_pod_flag, KUBERNETES_DIR
 # waits until the apiserver of the node is ready, nothing if the node doesn't
 # run it. The rollout of the anchors restarts one node at a time, so the
 # apiserver of the node is the one that isn't ready behind the Service IP of
 # the API
-apiserver_wait_ready() {
+kubeapiserver_wait_ready() {
   local port i
   port=$(static_pod_flag "${KUBERNETES_DIR}/manifests/kube-apiserver.yaml" secure-port)
   [ -n "${port}" ] || return 0
@@ -473,14 +489,14 @@ apiserver_wait_ready() {
   exit 1
 }
 
-#!define: apiserver_restart
-#!needs: static_pods_stop, apiserver_wait_ready
+#!define: kubeapiserver_restart
+#!needs: static_pods_stop, kubeapiserver_wait_ready
 # restarts the apiserver of the node and waits until it is ready. The
 # apiserver reloads only some of its files by itself, not its client
 # certificates
-apiserver_restart() {
+kubeapiserver_restart() {
   static_pods_stop kube-apiserver
-  apiserver_wait_ready
+  kubeapiserver_wait_ready
 }
 
 #!define: reconcile_wait_rebootstrap
@@ -600,6 +616,18 @@ airship_migration_cleanup() {
   _remove_if_exists "${ROOTFS}{{ $file }}"
 {{- end }}
   rm -f "${RECONCILE_DIR}/airship-migration"
+}
+{{- end }}
+
+{{- if $envAll.Values.deprecated.wait_airship_join.enabled }}
+
+#!define: wait_airship_join
+# waits while the join script of Airship runs, it removes both on exit
+wait_airship_join() {
+  while [ -e "${ROOTFS}/etc/kubernetes/admin" ] && [ -e "${ROOTFS}{{ $envAll.Values.binaries.install_dir }}/kubectl" ]; do
+    echo "waiting for the join script of Airship: /etc/kubernetes/admin and kubectl exist"
+    sleep 30
+  done
 }
 {{- end }}
 
