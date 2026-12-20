@@ -348,6 +348,8 @@ export NODE_IP="172.29.0.139"
 export NODE_NAME="test-node-0"
 rootfs_new
 run_phase_runner "" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run init --control-plane-endpoint="127.0.0.1:6553"
+# the endpoint of the values stays 127.0.0.1:6443
+assert_content_matches "${ROOTFS}/tmp/script.log" '^check OK vip-endpoint 127.0.0.1:6553$' "vip-endpoint: haproxy serves the endpoint of the arguments"
 
 assert_logged "systemd-modules-load"           "Kernel modules loaded"
 assert_logged "sysctl --system"                 "Network sysctl applied"
@@ -393,6 +395,9 @@ export NODE_IP="172.29.0.144"
 export NODE_NAME="test-node-1"
 rootfs_new
 run_phase_runner "" -- -- vip_setup haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443' -- kubeadm_run join --control-plane --discovery-token abcdef.1234567890abcdef --discovery-token-ca-cert-hash sha256:1234..cdef 127.0.0.1:6553
+# the endpoint of join is the one of the values, 127.0.0.1:6553 is for the
+# discovery only
+assert_content_matches "${ROOTFS}/tmp/script.log" '^check WARN vip-endpoint haproxy binds \*:6553, the control plane endpoint is 127.0.0.1:6443$' "vip-endpoint: haproxy listens on another port"
 
 assert_logged "systemd-modules-load"           "Kernel modules loaded"
 assert_logged "sysctl --system"                 "Network sysctl applied"
@@ -435,6 +440,7 @@ kube_vip=(
 )
 rootfs_new
 run_phase_runner "" "${kube_vip[@]}" -- -- vip_setup kube_vip '10.248.0.10|brvxlan' -- kubeadm_run init
+assert_content_matches "${ROOTFS}/tmp/script.log" '^check OK vip-endpoint 10.248.0.10:6443$' "vip-endpoint: served by kube-vip"
 kube_vip_pod="${ROOTFS}/etc/kubernetes/manifests/kube-vip.yaml"
 assert_file_exists "${kube_vip_pod}"
 assert_content_matches "${kube_vip_pod}" 'value: 10.248.0.10$' "kube-vip pod has the address"

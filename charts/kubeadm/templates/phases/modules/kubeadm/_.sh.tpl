@@ -154,7 +154,7 @@ kubeadm_cleanup_upgrade_backups() {
 }
 
 #!define: kubeadm_run
-#!needs: kubelet_sync_rc
+#!needs: kubelet_sync_rc, vip_endpoint_check
 
 # writes the kubeadm configuration $1 with KUBEADM_TOKEN substituted to the
 # file $2. The files of the node don't keep the token
@@ -167,6 +167,9 @@ _kubeadm_token_config() {
 kubeadm_run() {
   local args=() arg dir config=false rc=0
   [ $# -gt 0 ] || set -- init
+  case "$1" in
+    init|join) vip_endpoint_check "$@" ;;
+  esac
   dir=$(mktemp -d)
   for arg in "$@"; do
     if [ "${config}" = true ]; then

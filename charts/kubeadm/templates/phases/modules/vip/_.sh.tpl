@@ -99,6 +99,44 @@ vip_reconcile() {
   esac
 }
 
+#!define: vip_endpoint_check
+#!needs: VIP_FILE, vip_configured
+{{- range $module := $envAll.Values.vip.modules }}
+#!needs: vip_{{ $module }}_endpoint_check
+{{- end }}
+# warns if the VIP of the node doesn't serve the control plane endpoint kubeadm
+# gets with the arguments $@: the one of --control-plane-endpoint, of the
+# --config file or kubeconfig.controlPlaneEndpoint. Nothing if the node has no
+# VIP
+vip_endpoint_check() {
+  local endpoint="{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}"
+  local argname arg next="" given="" config=""
+  argname=$(vip_configured) || return 0
+  for arg in "$@"; do
+    case "${next}" in
+      endpoint) given="${arg}" ;;
+      config) config="${ROOTFS}${arg}" ;;
+    esac
+    [ -z "${next}" ] || { next=""; continue; }
+    case "${arg}" in
+      --control-plane-endpoint) next=endpoint ;;
+      --control-plane-endpoint=*) given="${arg#*=}" ;;
+      --config) next=config ;;
+      --config=*) config="${ROOTFS}${arg#*=}" ;;
+    esac
+  done
+  if [ -z "${given}" ] && [ -f "${config}" ]; then
+    given=$(sed -n '/^ *controlPlaneEndpoint:/{s/^ *controlPlaneEndpoint: *//;s/["'"'"']//g;p;q;}' "${config}")
+  fi
+  endpoint="${given:-${endpoint}}"
+  arg=$(sed -n 2p "${VIP_FILE}")
+  case "${argname}" in
+{{- range $module := $envAll.Values.vip.modules }}
+    {{ $module }}) vip_{{ $module }}_endpoint_check "${arg}" "${endpoint}" ;;
+{{- end }}
+  esac
+}
+
 #!define: vip_check
 #!needs: check_result, vip_configured, vip_reconcile
 # checks that the VIP of the node follows the apiservers by running

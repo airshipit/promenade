@@ -68,6 +68,19 @@ vip_kube_vip_sync() {
   done
 }
 
+#!define: vip_kube_vip_endpoint_check
+#!needs: check_result
+# warns if kube-vip of the argument $1 announces another address than the one
+# of the endpoint $2
+vip_kube_vip_endpoint_check() {
+  local address="${1%%|*}"
+  if [ "${address}" = "${2%:*}" ]; then
+    check_result OK vip-endpoint "$2"
+  else
+    check_result WARN vip-endpoint "kube-vip announces ${address}, the control plane endpoint is $2"
+  fi
+}
+
 #!define: vip_kube_vip_reconcile
 # nothing: the address follows the apiservers by the leader election of
 # kube-vip, the pass of the reconcile syncs the static pod (vip_sync)

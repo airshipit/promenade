@@ -126,9 +126,6 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
 
 The chart has been in production for a year, and its core is stable. Below are the next steps and the wishlist, subject to change.
 
-### Planned
-- **Phase Validation & Cross-Alignment:** Validate CLI arguments against `kubeadm` phase configurations to warn if parameters contradict each other across phases.
-
 ### Backlog
 - **Automated & Manual Cert Rotation:** Support certificate rotation using the existing CA via scheduled `CronJob` instances or manual `Job` triggers.
 - **Seamless CA Migration:** an intermittent dual-CA trust period with dual-signed / fallback verification. The abrupt one is the rebootstrap.

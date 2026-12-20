@@ -83,6 +83,19 @@ EOF_TEMPLATE_DATA
   echo "vip(haproxy) is synced"
 }
 
+#!define: vip_haproxy_endpoint_check
+#!needs: check_result
+# warns if haproxy of the argument $1 binds another port than the one of the
+# endpoint $2
+vip_haproxy_endpoint_check() {
+  local bind="${1%%|*}"
+  if [ "${bind##*:}" = "${2##*:}" ]; then
+    check_result OK vip-endpoint "$2"
+  else
+    check_result WARN vip-endpoint "haproxy binds ${bind}, the control plane endpoint is $2"
+  fi
+}
+
 #!define: vip_haproxy_reconcile
 #!needs: vip_haproxy_sync
 # syncs haproxy with the bind and the backends of the argument $1 plus all the
