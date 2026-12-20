@@ -81,6 +81,22 @@ PEER_NODE=$(head -n 1 <<< "${NODES}" | cut -d ' ' -f 1)
 run_pod smoke-test "${TEST_NODE}"
 run_pod smoke-test-peer "${PEER_NODE}"
 kubectl wait --for=condition=Ready pod smoke-test smoke-test-peer --timeout=300s
+# cilium drops the traffic of a ready pod until it gets its identity: with no
+# labels from the API yet the pod has the reserved one "init" (5), e.g. for
+# ~10s after the VIP moved. The identities of the pods start at 256
+wait_cilium_identity() {
+  local pod="$1" id i
+  for i in $(seq 60); do
+    id=$(kubectl get ciliumendpoint "${pod}" -o jsonpath='{.status.identity.id}' 2> /dev/null || true)
+    [ "${id:-0}" -lt 256 ] || return 0
+    sleep 2
+  done
+  return 1
+}
+if kubectl get crd ciliumendpoints.cilium.io > /dev/null 2>&1; then
+  wait_cilium_identity smoke-test
+  wait_cilium_identity smoke-test-peer
+fi
 kubectl get pod smoke-test smoke-test-peer -o wide
 PEER_IP=$(kubectl get pod smoke-test-peer -o jsonpath='{.status.podIP}')
 kubectl exec smoke-test -- ping -c 3 -W 5 -M "do" -s "${SMOKE_TEST_PING_SIZE}" "${PEER_IP}"
