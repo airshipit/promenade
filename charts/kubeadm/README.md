@@ -16,7 +16,7 @@ The bootstrap uses `helm template`, which generates a bash wrapper for `kubeadm 
 * **rotate** the CAs (abruptly), the API alive or not, and roll them back;
 * **restore** a lost control plane from an etcd snapshot;
 * provide the **VIP** of the control plane endpoint, haproxy or kube-vip;
-* **check** the nodes and the whole cluster;
+* **check** the nodes and the whole cluster, warn about certificates that expire soon;
 * Optional: be **managed from a parent cluster** (No-Pivot) - the release there builds the kubeconfig of the cluster with an admin certificate issued with its CA (`manifests.deployment_secrets_builder`).
 
 See the [reference orchestrations](overrides/reference/README.md).
@@ -130,7 +130,6 @@ The chart has been in production for a year, and its core is stable. Below are t
 - **Phase Validation & Cross-Alignment:** Validate CLI arguments against `kubeadm` phase configurations to warn if parameters contradict each other across phases.
 
 ### Backlog
-- **Expiry Warnings:** The reconcile loop checks the certificates (`kubeadm certs check-expiration` on control plane nodes, `openssl` for the kubelet certificates) and logs a warning in a stable one-line format (e.g. `WARNING cert-expiry file=... not_after=... days_left=...`) when one expires sooner than a threshold from `values.yaml`, so a log collector such as fluentd can pick it up. A warning, not a failure: it doesn't block the reconcile.
 - **Automated & Manual Cert Rotation:** Support certificate rotation using the existing CA via scheduled `CronJob` instances or manual `Job` triggers.
 - **Seamless CA Migration:** an intermittent dual-CA trust period with dual-signed / fallback verification. The abrupt one is the rebootstrap.
 

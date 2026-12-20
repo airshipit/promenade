@@ -142,7 +142,7 @@ reconcile_ready() {
     sleep {{ $envAll.Values.anchor.reconcile.kubelet_settle_delay | int }}
   fi
 {{- if $envAll.Values.anchor.reconcile.checks }}
-  check_run{{ if $envAll.Values.anchor.reconcile.vip }} vip_check{{ end }} certs_check check_static_pods #!needs: check_run, certs_check, check_static_pods{{ if $envAll.Values.anchor.reconcile.vip }}, vip_check{{ end }}
+  check_run{{ if $envAll.Values.anchor.reconcile.vip }} vip_check{{ end }} certs_served_check certs_expiry_check check_static_pods #!needs: check_run, certs_served_check, certs_expiry_check, check_static_pods{{ if $envAll.Values.anchor.reconcile.vip }}, vip_check{{ end }}
 {{- end }}
   touch "${RECONCILE_DIR}/ready"
 }
@@ -155,6 +155,11 @@ reconcile_ready() {
 # waits for the next change and returns, the anchor restarts with a new pass.
 # $1 is the state of the node from node_info_load, $2 the target version
 reconcile_watch() {
+{{- $expiryCheck := and $envAll.Values.anchor.reconcile.checks (gt ($envAll.Values.checks.certs_expiry_days | int) 0) }}
+{{- if $expiryCheck }}
+  # reconcile_ready has just run certs_expiry_check
+  local expiry_check_at=$((SECONDS + {{ $envAll.Values.anchor.reconcile.certs_expiry_period | int }}))
+{{- end }}
   while true; do
     if [ -e "${RECONCILE_DIR}/stop" ] || kubeadm_action_required_rc "$1" \
 {{- if $envAll.Values.anchor.reconcile.kubelet_restart }}
@@ -167,6 +172,13 @@ reconcile_watch() {
 {{- if $envAll.Values.anchor.reconcile.vip }}
     # the VIP the node was bootstrapped with follows the control plane endpoints
     vip_reconcile || true #!needs: vip_reconcile
+{{- end }}
+{{- if $expiryCheck }}
+    if [ "${SECONDS}" -ge "${expiry_check_at}" ]; then
+      # a failure of the check doesn't stop the reconcile
+      certs_expiry_check || true #!needs: certs_expiry_check
+      expiry_check_at=$((SECONDS + {{ $envAll.Values.anchor.reconcile.certs_expiry_period | int }}))
+    fi
 {{- end }}
     sleep {{ $envAll.Values.anchor.reconcile.period }}
   done

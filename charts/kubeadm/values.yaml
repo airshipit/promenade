@@ -227,6 +227,10 @@ checks:
   # seconds, 5 minutes as the kubeadm timeouts, because on a joining node
   # kubelet pulls the images and starts the static pod of the VIP first
   attempts: 150
+  # certs_expiry_check warns about the certificates of the node that expire in
+  # less than these days, 0 turns it off. The reconcile runs it with the other
+  # checks and then every anchor.reconcile.certs_expiry_period seconds
+  certs_expiry_days: 30
   # the static pods check_static_pods checks, absent manifests are skipped
   static_pods:
     - etcd
@@ -506,6 +510,8 @@ anchor:
   reconcile:
     # seconds between the checks of the chart configuration
     period: 15
+    # seconds between the runs of certs_expiry_check while the pass waits
+    certs_expiry_period: 3600
     # the job restarting kubelet or the runtime schedules the restart this many
     # seconds later, so that kubelet reports the job done before:
     # the restart of the runtime may remove all the containers of the node

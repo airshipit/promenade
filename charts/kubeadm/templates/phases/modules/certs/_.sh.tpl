@@ -262,7 +262,7 @@ EOF_CA_GUARD
   echo "certs_ca_guard: the keys of the node match the values"
 }
 
-#!define: certs_check
+#!define: certs_served_check
 #!needs: check_attempts, check_result, static_pod_flag
 
 # 0 if the server $1 (host:port) serves the certificate file $2
@@ -279,7 +279,7 @@ _certs_served_rc() {
 # certificates of their files, which means they reloaded them after the sync.
 # The endpoints and the files come from the static pod manifests and the
 # kubelet configuration
-certs_check() {
+certs_served_check() {
   local apiserver=/etc/kubernetes/manifests/kube-apiserver.yaml
   local etcd=/etc/kubernetes/manifests/etcd.yaml
   local kubelet="${ROOTFS}/var/lib/kubelet/config.yaml"
@@ -303,6 +303,49 @@ certs_check() {
 ${etcd_url#*://} $(static_pod_flag "${etcd}" cert-file)
 127.0.0.1:${kubelet_port:-10250} ${kubelet_crt}
 EOF_CERTS_CHECK
+  return 0
+}
+
+#!define: certs_expiry_check
+#!needs: check_result
+
+# warns if the certificate on stdin expires in less than $2 days, $1 names it
+_certs_expiry_warn() {
+  local end end_s left
+  # not a certificate, e.g. a key
+  end=$(openssl x509 -noout -enddate 2> /dev/null) || return 0
+  end="${end#notAfter=}"
+  # GNU date on the nodes, BSD date where the mocks run
+  end_s=$(date -u -d "${end}" +%s 2> /dev/null || date -u -j -f '%b %e %T %Y %Z' "${end}" +%s) || return 0
+  left=$(( (end_s - $(date +%s)) / 86400 ))
+  if [ "${left}" -lt "$2" ]; then
+    check_result WARN cert-expiry "file=$1 not_after=$(date -u -r "${end_s}" +%FT%TZ 2> /dev/null || date -u -d "@${end_s}" +%FT%TZ) days_left=${left}"
+  fi
+}
+
+# warns about the certificates of the node that expire in less than
+# checks.certs_expiry_days days: the files of /etc/kubernetes/pki and
+# /var/lib/kubelet/pki and the client certificates of /etc/kubernetes/*.conf.
+# A warning doesn't fail the checks
+certs_expiry_check() {
+  local days={{ $envAll.Values.checks.certs_expiry_days | int }} dir file pem
+  if [ "${days}" -le 0 ]; then
+    check_result SKIP cert-expiry "checks.certs_expiry_days is 0"
+    return 0
+  fi
+  for dir in /etc/kubernetes/pki /var/lib/kubelet/pki; do
+    [ -d "${ROOTFS}${dir}" ] || continue
+    # kubelet-client-current.pem is the current one of the rotated client
+    # certificates, the older ones stay next to it
+    for file in $(find "${ROOTFS}${dir}" -name '*.crt' -o -name kubelet-client-current.pem | sort); do
+      _certs_expiry_warn "${file#"${ROOTFS}"}" "${days}" < "${file}"
+    done
+  done
+  for file in "${ROOTFS}"/etc/kubernetes/*.conf; do
+    [ -f "${file}" ] || continue
+    pem=$(sed -n 's/^ *client-certificate-data: *//p' "${file}" | base64 -d 2> /dev/null) || continue
+    _certs_expiry_warn "${file#"${ROOTFS}"}" "${days}" <<< "${pem}"
+  done
   return 0
 }
 

@@ -645,6 +645,23 @@ assert_tgz_is_valid "${ROOTFS}/tmp/fs.tgz"
 
 rootfs_clean
 
+# certs_expiry_check: a certificate file and the client certificate of a
+# kubeconfig that expire in 10 days are reported with the default threshold
+# (30 days), 0 turns the check off
+rootfs_new
+mkdir -p "${ROOTFS}/etc/kubernetes/pki"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj /CN=expiry -days 10 \
+  -out "${ROOTFS}/etc/kubernetes/pki/ca.crt" 2> /dev/null
+echo "    client-certificate-data: $(base64 < "${ROOTFS}/etc/kubernetes/pki/ca.crt" | tr -d '\n')" > "${ROOTFS}/etc/kubernetes/admin.conf"
+expiry_profile=(-f ${ovrds}/uc0.yaml --set-json 'phase_runner.profiles.expiry=["certs_expiry_check"]' --set phase_runner.profile=expiry)
+run_phase_runner "" "${expiry_profile[@]}"
+expiry_line='not_after=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z days_left=(9|10)$'
+assert_content_matches "${ROOTFS}/tmp/script.log" "^check WARN cert-expiry file=/etc/kubernetes/pki/ca.crt ${expiry_line}" "expiry: a certificate file"
+assert_content_matches "${ROOTFS}/tmp/script.log" "^check WARN cert-expiry file=/etc/kubernetes/admin.conf ${expiry_line}" "expiry: a client certificate of a kubeconfig"
+run_phase_runner "" "${expiry_profile[@]}" --set checks.certs_expiry_days=0
+assert_content_matches "${ROOTFS}/tmp/script.log" '^check SKIP cert-expiry ' "expiry: turned off"
+rootfs_clean
+
 # FULL mode, single node control plane without vip
 uc0_full_1node=(
   -f ${ovrds}/uc0.yaml

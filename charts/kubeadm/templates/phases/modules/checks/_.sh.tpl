@@ -9,6 +9,8 @@ CHECK_FAILURES=0
 
 #!define: check_result
 #!needs: CHECK_FAILURES
+# logs "check <status> <check> <message>", the status is OK, SKIP, WARN or
+# FAIL; only FAIL fails check_run
 check_result() {
   local status="$1"
   shift
