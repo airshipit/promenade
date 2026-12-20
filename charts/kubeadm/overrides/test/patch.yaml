@@ -29,3 +29,10 @@ bundle:
                 securityContext:
                   appArmorProfile:
                     type: RuntimeDefault
+    # a function of a module replaced, the run of uc0_full_haproxy checks it
+    "templates/phases/_overrides.sh.tpl": |
+      #!define: os_setup
+      #!needs: check_result
+      os_setup() {
+        check_result OK os_setup overridden
+      }

@@ -45,6 +45,7 @@
   "templates/phases/modules/vip/_.sh.tpl"
   "templates/phases/_phase_runner.sh.tpl"
   "templates/phases/_reconciler.sh.tpl"
+  "templates/phases/_overrides.sh.tpl"
 -}}
 {{- range $module := $modules -}}
   {{- $path := $module -}}

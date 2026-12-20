@@ -566,6 +566,16 @@ export NODE_IP="172.29.0.139"
 export NODE_NAME="nodename1"
 rootfs_new
 run_phase_runner "nodename0" "${uc0_full_haproxy[@]}"
+# os_setup of overrides/test/patch.yaml (bundle.tpl."templates/phases/_overrides.sh.tpl"):
+# the new body runs with its needs, the old one is gone
+assert_content_matches "${ROOTFS}/tmp/script.log" '^check OK os_setup overridden$' "overrides: the new os_setup runs"
+if grep -q swapoff "${ROOTFS}/mock_calls.log"; then
+  echo "  ❌ [FAIL] overrides: the old os_setup ran (swapoff)" >&2
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  ✅ [OK] overrides: the old os_setup doesn't run"
+fi
+assert_logged "kubeadm init" "overrides: the rest of the phases run"
 # the VIP of the values (overrides/test/vip.yaml)
 assert_vip_file haproxy '*:6553|172.29.0.139:6443,172.29.0.144:6443,172.29.0.149:6443,172.29.0.154:6443'
 assert_file_exists "${ROOTFS}/etc/systemd/system/kubelet.service"

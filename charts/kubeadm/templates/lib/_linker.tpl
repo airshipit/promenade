@@ -41,7 +41,8 @@ symbol: the text till the next one is its body, its "#!needs: <name>, <name>..."
 directives (any number of them, a template can render them conditionally) are
 its needs. "#!needs:" can be anywhere in a line, e.g. after the call it is for.
 The directive is cut off till the end of the line, and a line with nothing else
-is removed. "#!define:" starts a line. The text before the first "#!define:"
+is removed. "#!define:" starts a line. A symbol defined again replaces the
+earlier one, its needs too. The text before the first "#!define:"
 isn't a symbol, it is the output, and the caller decides what to do with it,
 e.g. drop or check a header of comments.
 
