@@ -1,5 +1,6 @@
 {{- $envAll := index . 0 -}}
 {{- $mainDict := index . 1 -}}
+{{- $main := index . 2 -}}
 
 #!/bin/sh
 # Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
@@ -16,13 +17,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The entrypoint of the anchor container. It prepares the files of the
-# reconcile in mounts only the pod sees, then runs the reconcile on the host
-# with chroot:
+# The entrypoint of the anchor container and of the jobs of the CA rotation and
+# of the renewal. It prepares the files of the script in mounts only the pod
+# sees, then runs the script with its arguments on the host with chroot:
 # 1. /run/kubeadm gets the files of the chart, the phase runner puts them in
 #    the same place on the host,
-# 2. anchor.reconcile.host_dir gets the reconcile script, the service account
-#    and its state.
+# 2. anchor.reconcile.host_dir gets the script, the service account and the
+#    state of the reconcile.
 # The host root is mounted with HostToContainer propagation, so the host
 # doesn't see these mounts.
 
@@ -80,13 +81,13 @@ contexts:
       namespace: $(cat "${SA_DIR}/namespace")
 current-context: reconcile
 EOF
-  cat > "${HOST}${RECONCILE_DIR}/reconcile" << 'EOF_RECONCILE'
+  cat > "${HOST}${RECONCILE_DIR}/{{ $main }}" << 'EOF_MAIN'
 #!/bin/bash
 set -xeuo pipefail
 
 # rootfs path (used to run mock tests. must be "" in real life)
 ROOTFS="${ROOTFS:-}"
-# the files of the reconcile: this script, the service account and the state
+# the directory of this script, the service account and the state
 RECONCILE_DIR={{ $envAll.Values.anchor.reconcile.host_dir | quote }}
 
 # namespace of the anchor pod: its service account runs the kubelet restart job
@@ -103,12 +104,12 @@ kubeadm() {
   fi
 }
 
-{{/* the reconcile function and the functions it needs */}}
-{{ include "linker" (dict "symbols" (get $mainDict "symbols") "needs" (list "reconcile")) }}
+{{/* the main function and the functions it needs */}}
+{{ include "linker" (dict "symbols" (get $mainDict "symbols") "needs" (list $main)) }}
 # end of common functions
 
-reconcile
-EOF_RECONCILE
+{{ $main }} "$@"
+EOF_MAIN
 }
 
 ensure_fs
@@ -117,4 +118,4 @@ ensure_fs
 # the host
 host_path_var=$(chroot "${HOST}" /bin/bash -lc 'printf "\n%s" "$PATH"' </dev/null 2>/dev/null | tail -n1) || true
 [ -z "${host_path_var}" ] || export PATH="${host_path_var}:${PATH}"
-exec chroot "${HOST}" /bin/bash "${RECONCILE_DIR}/reconcile"
+exec chroot "${HOST}" /bin/bash "${RECONCILE_DIR}/{{ $main }}" "$@"

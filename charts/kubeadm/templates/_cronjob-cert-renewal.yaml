@@ -1,0 +1,75 @@
+{{/*
+Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{/* the CronJob of the renewal of the certificates kubeadm generates
+     (manifests.cronjob_cert_renewal, certs.renewal_cronjob):
+     certs_rotation_orchestrate renew on a control plane node.
+     NOTE: it can be patched with
+     bundle.tpl."templates/_cronjob-cert-renewal.yaml.patch"
+     (strategic merge patch) */}}
+{{- $envAll := index . 0 -}}
+{{- $mainDict := index . 1 -}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "kubeadm.fullname" $envAll }}-cert-renewal
+  labels:
+    kubeadm-cert-rotation: "true"
+spec:
+  schedule: {{ $envAll.Values.certs.renewal_cronjob.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            kubeadm-cert-rotation: "true"
+        spec:
+          restartPolicy: Never
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: {{ $envAll.Values.anchor.labels.common.node_selector_key }}
+                        operator: In
+                        values:
+                          - {{ $envAll.Values.anchor.labels.common.node_selector_value }}
+                      - key: {{ $envAll.Values.anchor.labels.masters.node_selector_key }}
+                        operator: In
+                        values:
+                          - {{ $envAll.Values.anchor.labels.masters.node_selector_value }}
+          serviceAccountName: {{ $envAll.Values.anchor.service_account }}
+          dnsPolicy: Default
+          hostNetwork: true
+          priorityClassName: system-node-critical
+          tolerations:
+            - key: node-role.kubernetes.io/master
+              effect: NoSchedule
+            - key: node-role.kubernetes.io/control-plane
+              effect: NoSchedule
+            - key: CriticalAddonsOnly
+              operator: Exists
+          containers:
+            - name: cert-renewal
+{{ tuple $envAll $mainDict "master" | include "kubeadm.wrapper_pod.container" | indent 14 }}
+              command:
+                - /tmp/bin/certs_rotation_orchestrate
+                - renew
+          volumes:
+{{ tuple $envAll $mainDict "master" | include "kubeadm.wrapper_pod.volumes" | indent 12 }}

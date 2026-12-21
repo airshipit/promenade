@@ -100,20 +100,38 @@ $(cat "${ROOTFS}/var/lib/kubelet/config.yaml")
 EOF_CONFIG
 }
 
+#!define: _kubeadm_certs
+# prints the certificates kubeadm generates on a control plane node: the name
+# kubeadm certs renew knows, the file
+_kubeadm_certs() {
+  cat << 'EOF_KUBEADM_CERTS'
+apiserver /etc/kubernetes/pki/apiserver.crt
+apiserver-kubelet-client /etc/kubernetes/pki/apiserver-kubelet-client.crt
+apiserver-etcd-client /etc/kubernetes/pki/apiserver-etcd-client.crt
+front-proxy-client /etc/kubernetes/pki/front-proxy-client.crt
+etcd-server /etc/kubernetes/pki/etcd/server.crt
+etcd-peer /etc/kubernetes/pki/etcd/peer.crt
+etcd-healthcheck-client /etc/kubernetes/pki/etcd/healthcheck-client.crt
+admin.conf /etc/kubernetes/admin.conf
+super-admin.conf /etc/kubernetes/super-admin.conf
+controller-manager.conf /etc/kubernetes/controller-manager.conf
+scheduler.conf /etc/kubernetes/scheduler.conf
+EOF_KUBEADM_CERTS
+}
+
 #!define: kubeadm_generated_files
-# prints the certificates and the kubeconfigs kubeadm generates from the CAs:
-# all of them on a control plane node and kubelet.conf on a worker
+#!needs: _kubeadm_certs
+# prints the certificates, their keys and the kubeconfigs kubeadm generates
+# from the CAs: all of them on a control plane node and kubelet.conf on a worker
 kubeadm_generated_files() {
+  local name file
   if [ "${NODE_ROLE}" == "master" ]; then
-    echo /etc/kubernetes/pki/apiserver.crt /etc/kubernetes/pki/apiserver.key
-    echo /etc/kubernetes/pki/apiserver-kubelet-client.crt /etc/kubernetes/pki/apiserver-kubelet-client.key
-    echo /etc/kubernetes/pki/apiserver-etcd-client.crt /etc/kubernetes/pki/apiserver-etcd-client.key
-    echo /etc/kubernetes/pki/front-proxy-client.crt /etc/kubernetes/pki/front-proxy-client.key
-    echo /etc/kubernetes/pki/etcd/server.crt /etc/kubernetes/pki/etcd/server.key
-    echo /etc/kubernetes/pki/etcd/peer.crt /etc/kubernetes/pki/etcd/peer.key
-    echo /etc/kubernetes/pki/etcd/healthcheck-client.crt /etc/kubernetes/pki/etcd/healthcheck-client.key
-    echo /etc/kubernetes/admin.conf /etc/kubernetes/super-admin.conf
-    echo /etc/kubernetes/controller-manager.conf /etc/kubernetes/scheduler.conf
+    while read -r name file; do
+      echo "${file}"
+      case "${file}" in
+        *.crt) echo "${file%.crt}.key" ;;
+      esac
+    done < <(_kubeadm_certs)
   fi
   echo /etc/kubernetes/kubelet.conf
 }

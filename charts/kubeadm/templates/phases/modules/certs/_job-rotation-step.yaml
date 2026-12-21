@@ -1,0 +1,59 @@
+{{/*
+Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{/* the job certs_rotation_node_run creates for certs_rotation_run_step
+     __STEP__ on the node __NODE_NAME__: the container of the anchors with the
+     processes of the host (reconcile_guard looks for the reconcile passes).
+     The role of the node is the third argument.
+     NOTE: it can be patched with
+     bundle.tpl."templates/phases/modules/certs/_job-rotation-step.yaml.patch"
+     (strategic merge patch) */}}
+{{- $envAll := index . 0 -}}
+{{- $mainDict := index . 1 -}}
+{{- $role := index . 2 -}}
+{{- $token := dict "name" "KUBEADM_TOKEN" "valueFrom" (dict "secretKeyRef" (dict "name" (printf "%s-cert-rotation-token" (include "kubeadm.fullname" $envAll)) "key" "token" "optional" true)) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ include "kubeadm.fullname" $envAll }}-cert-rotation-step-__NODE_NAME__-
+  labels:
+    kubeadm-cert-rotation: "true"
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        kubeadm-cert-rotation: "true"
+    spec:
+      restartPolicy: Never
+      nodeName: __NODE_NAME__
+      serviceAccountName: {{ $envAll.Values.anchor.service_account }}
+      dnsPolicy: Default
+      hostNetwork: true
+      hostPID: true
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: cert-rotation-step
+{{ tuple $envAll $mainDict $role (list $token) | include "kubeadm.wrapper_pod.container" | indent 10 }}
+          command:
+            - /tmp/bin/certs_rotation_run_step
+            - __STEP__
+      volumes:
+{{ tuple $envAll $mainDict $role | include "kubeadm.wrapper_pod.volumes" | indent 8 }}

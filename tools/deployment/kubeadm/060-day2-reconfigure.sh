@@ -15,6 +15,7 @@
 # values, regenerate and apply the catalog, and check that the anchor applies
 # it to the control plane (kubeadm upgrade node) and upgrades the VIP (VIP:
 # haproxy on every node or kube_vip on the control plane nodes).
+# The arguments go to 035-generate-catalog.sh.
 
 set -ex
 
@@ -25,7 +26,7 @@ NODE_PORT_RANGE=$(python3 -c \
   'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["network"]["service_node_port_range"])' \
   "${DAY2_DIR}/reconfigure.yaml")
 
-./tools/deployment/kubeadm/035-generate-catalog.sh -f "${DAY2_DIR}/reconfigure.yaml"
+./tools/deployment/kubeadm/035-generate-catalog.sh -f "${DAY2_DIR}/reconfigure.yaml" "$@"
 ./tools/deployment/kubeadm/040-deploy-catalog.sh
 
 for name in $(kubectl get nodes -l kubernetes-apiserver=enabled -o jsonpath='{.items[*].metadata.name}'); do

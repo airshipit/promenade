@@ -52,6 +52,16 @@ https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-init/  */}}
 {{ tuple $envAll "templates/_daemonset-workers.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.patched_template" }}
   {{ end -}}
 
+  {{- if $envAll.Values.manifests.job_cert_rotation }}
+---
+{{ tuple $envAll "templates/_job-cert-rotation-orchestrator.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.patched_template" }}
+  {{ end -}}
+
+  {{- if and $envAll.Values.manifests.cronjob_cert_renewal (not (($envAll.Values.certs).apiserver_kubelet_client).crt) }}
+---
+{{ tuple $envAll "templates/_cronjob-cert-renewal.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.patched_template" }}
+  {{ end -}}
+
   {{- if $envAll.Values.manifests.deployment_secrets_builder }}
 ---
 {{ tuple $envAll "templates/_deployment-secrets-builder.yaml" $envAll | include "kubeadm.bundle.patched_template" }}

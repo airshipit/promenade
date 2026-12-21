@@ -152,7 +152,8 @@ kubelet_restart_by_job() {
   restarted=$(date -u +%FT%TZ)
   sleep 1
   service_restart_by_job kubelet.service
-  # a new kubelet restarts the static pods of the control plane
+  # a new kubelet restarts the static pods of the control plane. The apiserver
+  # is ready only if it reads from the etcd of the node, so etcd is back too
   kubeapiserver_wait_ready
 
   # the restarted kubelet updates the heartbeat of the node conditions, the
@@ -194,9 +195,11 @@ kubelet_restart_by_job() {
 
 #!define: _kubeadm_files_sha256
 #!needs: _groups_sha256
-# prints the checksum of the configurations and the patches kubeadm runs with
+# prints the checksum of the configurations and the patches kubeadm runs with.
+# Without discovery.conf: only join reads it, and it has the CA, which the
+# rotation changes
 _kubeadm_files_sha256() {
-  _groups_sha256 "${ROOTFS}" "${NODE_ROLE}" _kubeadm _kubeadmpatch
+  _groups_sha256 "${ROOTFS}" "${NODE_ROLE}" _kubeadm _kubeadmpatch --exclude _kubeadm/discovery.conf
 }
 
 #!define: kubeadm_mark_applied
@@ -445,28 +448,71 @@ static_pod_flag() {
   sed -n "s/^ *- --$2=//p" "${ROOTFS}$1" | head -n 1
 }
 
+#!define: _kubeapiserver_stop_seconds
+#!needs: static_pod_flag, KUBERNETES_DIR
+
+# prints the duration of a flag (e.g. 1m30s) in seconds, 0 for an empty one
+_duration_seconds() {
+  echo $(($(sed -e 's/h/*3600+/' -e 's/m/*60+/' -e 's/s//' <<< "$1") + 0))
+}
+
+# prints how long the apiserver of the node may take to exit after SIGTERM, by
+# the flags of its manifest: it serves for --shutdown-delay-duration, then
+# waits for its requests up to --request-timeout (60s by default) and for its
+# watches up to --shutdown-watch-termination-grace-period. Without the latter
+# the open watches take the whole --request-timeout. 10 seconds more to exit
+_kubeapiserver_stop_seconds() {
+  local manifest="${KUBERNETES_DIR}/manifests/kube-apiserver.yaml" delay drain watches
+  delay=$(_duration_seconds "$(static_pod_flag "${manifest}" shutdown-delay-duration)")
+  drain=$(_duration_seconds "$(static_pod_flag "${manifest}" request-timeout)")
+  watches=$(_duration_seconds "$(static_pod_flag "${manifest}" shutdown-watch-termination-grace-period)")
+  [ "${drain}" -gt 0 ] || drain=60
+  [ "${watches}" -le "${drain}" ] || drain="${watches}"
+  echo $((delay + drain + 10))
+}
+
 #!define: static_pods_stop
+#!needs: _kubeapiserver_stop_seconds
 # stops the static pods of the given control plane components (default: all
 # of them and kube-vip, which reads admin.conf only at the start), kubelet
-# starts them again, e.g. with new certificates
+# starts them again, e.g. with new certificates. The options go first:
+#   --no-stopp, only their containers, kubelet starts them again in their
+#   pods: while kubelet runs, a sandbox being stopped races with the container
+#   kubelet creates in it;
+#   --kill-after <seconds>, the time a container has after SIGTERM before
+#   SIGKILL, by default 60 and for the apiserver what its flags need
 static_pods_stop() {
-  local component pods pod
+  local component pods pod stopp=true kill_after="" timeout
   if [ "${NODE_ROLE}" != "master" ]; then
     echo "not a control plane node"
     return 0
   fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-stopp) stopp=false ;;
+      --kill-after)
+        kill_after="$2"
+        shift
+        ;;
+      *) break ;;
+    esac
+    shift
+  done
   [ $# -gt 0 ] || set -- kube-apiserver kube-controller-manager kube-scheduler etcd kube-vip
   for component in "$@"; do
+    timeout="${kill_after:-60}"
+    if [ -z "${kill_after}" ] && [ "${component}" == kube-apiserver ]; then
+      timeout=$(_kubeapiserver_stop_seconds)
+    fi
     # not in the for list: errexit doesn't see a failure there
     pods=$(crictl pods -q --namespace kube-system --label "component=${component}")
     for pod in ${pods}; do
       # the containers are stopped first: stopp waits for them up to its RPC
-      # timeout and fails if one uses it up, and the apiserver may ignore
-      # SIGTERM for a minute (the first --timeout is the RPC timeout, the
-      # second the time before SIGKILL)
-      crictl ps -q --pod "${pod}" | xargs -r crictl --timeout 90s stop --timeout 60
+      # timeout and fails if one uses it up (the first --timeout is the RPC
+      # timeout, the second the time before SIGKILL)
+      crictl ps -q --pod "${pod}" | xargs -r crictl --timeout "$((timeout + 30))s" stop --timeout "${timeout}"
       # the default RPC timeout of crictl is 2s: stopping a sandbox takes longer
-      crictl --timeout 60s stopp "${pod}"
+      [ "${stopp}" == false ] || crictl --timeout 60s stopp "${pod}"
     done
   done
 }
@@ -489,18 +535,8 @@ kubeapiserver_wait_ready() {
   exit 1
 }
 
-#!define: kubeapiserver_restart
-#!needs: static_pods_stop, kubeapiserver_wait_ready
-# restarts the apiserver of the node and waits until it is ready. The
-# apiserver reloads only some of its files by itself, not its client
-# certificates
-kubeapiserver_restart() {
-  static_pods_stop kube-apiserver
-  kubeapiserver_wait_ready
-}
-
 #!define: reconcile_wait_rebootstrap
-#!needs: backup_exists_rc
+#!needs: RECONCILE_DIR, backup_exists_rc
 # waits while backup.dir exists. It is the lock of the rebootstrap, and the
 # node isn't touched until "backup remove". The wait-rebootstrap file tells
 # reconcile_guard that this pass waits

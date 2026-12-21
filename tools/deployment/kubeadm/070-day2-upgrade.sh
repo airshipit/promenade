@@ -16,6 +16,7 @@
 # check that the anchor upgrades the control plane (kubeadm upgrade node),
 # the addons, the kubelets and CRI-O (binaries.cri.version, the containerd of
 # the full orchestration doesn't follow the minor version).
+# The arguments go to 035-generate-catalog.sh.
 
 set -ex
 
@@ -32,7 +33,7 @@ CRIO_VERSION=$(python3 -c \
 # day 2 changes accumulate as in a site catalog
 ./tools/deployment/kubeadm/035-generate-catalog.sh \
   -f "${DAY2_DIR}/reconfigure.yaml" \
-  -f "${DAY2_DIR}/upgrade.yaml"
+  -f "${DAY2_DIR}/upgrade.yaml" "$@"
 ./tools/deployment/kubeadm/040-deploy-catalog.sh
 
 image_tags() {

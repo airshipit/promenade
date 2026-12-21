@@ -91,7 +91,7 @@ if [ "${API_DOWN}" = "true" ]; then
   fi
 fi
 
-bash "${WORK_DIR}/ssh-rebootstrap.sh" --refresh-clients
+bash "${WORK_DIR}/ssh-rebootstrap.sh" --refresh-sa-in-selected-pods
 test "$(ca_sha256)" != "${CA_BEFORE}"
 
 # the release on the parent with the new PKI: a new kubeconfig

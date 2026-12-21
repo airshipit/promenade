@@ -1,0 +1,44 @@
+# the new CAs and service account keys of the rotation (test.sh). It joins and
+# splits the PEM blocks, so the values have them
+certs:
+  ca:
+    crt: |
+      -----BEGIN CERTIFICATE-----
+      new-ca
+      -----END CERTIFICATE-----
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      new-ca-key
+      -----END PRIVATE KEY-----
+  front_proxy_ca:
+    crt: |
+      -----BEGIN CERTIFICATE-----
+      new-front_proxy_ca
+      -----END CERTIFICATE-----
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      new-front_proxy_ca-key
+      -----END PRIVATE KEY-----
+  etcd_ca:
+    crt: |
+      -----BEGIN CERTIFICATE-----
+      new-etcd_ca
+      -----END CERTIFICATE-----
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      new-etcd_ca-key
+      -----END PRIVATE KEY-----
+  etcd_ca_peer:
+    crt: |
+      -----BEGIN CERTIFICATE-----
+      new-etcd_ca_peer
+      -----END CERTIFICATE-----
+  sa:
+    pub: |
+      -----BEGIN PUBLIC KEY-----
+      new-sa
+      -----END PUBLIC KEY-----
+    key: |
+      -----BEGIN PRIVATE KEY-----
+      new-sa-key
+      -----END PRIVATE KEY-----
