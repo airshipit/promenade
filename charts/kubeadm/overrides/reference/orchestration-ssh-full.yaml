@@ -610,7 +610,7 @@ bundle:
         local profile="$1" node="$2" file="${WORK_DIR}/$2-$1.sh"
         # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
         "${HELM}" template ${CHART_ARGS} \
-          --set manifests.secret_phase_runner=true --set phase_runner.string_data=false \
+          --set phase_runner.string_data=false \
           --set phase_runner.profile="${profile}" --set phase_runner.nodename="${node}" \
           | sed -n 's/^ *script: *\(.*\)/\1/p' | base64 -d > "${file}"
         if [ ! -s "${file}" ]; then

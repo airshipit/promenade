@@ -9,3 +9,7 @@ images:
   tags:
     haproxy: docker.io/library/haproxy:3.3.18
     kube_vip: ghcr.io/kube-vip/kube-vip:v1.2.4
+# rotate the CAs of all the workers at once: by default 25% of two is one
+certs:
+  rotation:
+    workers_percent: 100

@@ -17,21 +17,27 @@
 #      kube-system (tools/deployment/kubeadm-nopivot/010-parent.sh), Flux on
 #      it with the chart of this checkout served on the parent (015-flux.sh)
 #   2. the release of the child on the parent, a HelmRelease of Flux: the
-#      kubeconfig of the child built by the secrets builder, the phase-runner
-#      scripts and the tools (020-child-release.sh)
+#      child lifecycle manager with the kubeconfig of the child it builds, the
+#      phase-runner scripts and the tools (020-child-release.sh)
 #   3. the provisioning of the child, simulated: a Job on the parent runs the
-#      scripts of that release on the nodes over ssh (030-provision.sh)
-#   4. Cilium and the chart deployed to the child by Flux on the parent with
-#      that kubeconfig (040-child.sh), smoke tests; the steps of the gate
-#      reach the child with it too
+#      scripts of that release on the nodes over ssh (030-provision.sh). The
+#      manager applies the anchors to the child once its API is up
+#   4. Cilium deployed to the child by Flux on the parent with that kubeconfig
+#      (040-child.sh), smoke tests; the steps of the gate reach the child with
+#      it too
 #   5. the VIP moved to another control plane node, then the control plane
 #      lost and restored from an etcd snapshot, smoke tests
-#   6. abrupt rotation of the CAs, the API up, then down: the release on the
-#      parent issues a new kubeconfig, Flux applies the new PKI to the chart in
-#      the child with it (050-rotate.sh), smoke tests
-#   7. day 2 by Flux: a reconfiguration and an upgrade to the next Kubernetes
-#      minor version, the child first, then the release on the parent, smoke
+#   6. the rotation of the CAs without downtime from the parent: the manager
+#      changes the CAs of the child and its own access (050-rotate.sh), smoke
 #      tests
+#   7. the release on the parent is uninstalled and installed again, the child
+#      doesn't change (055-parent-loss.sh)
+#   8. the pivot and the return: the release on the parent only keeps the
+#      kubeconfig, a release in the child itself adopts the anchors and is
+#      uninstalled, then the release on the parent installs them again
+#      (057-pivot.sh), smoke tests
+#   9. day 2 by the release on the parent: a reconfiguration and an upgrade to
+#      the next Kubernetes minor version, smoke tests
 ---
 - hosts: primary
   any_errors_fatal: true
@@ -125,7 +131,7 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
-    - name: Deploy Cilium and the chart to the child by Flux on the parent, test the child
+    - name: Deploy Cilium to the child by Flux on the parent, wait for the anchors, test the child
       environment: "{{ kubeadm_child_env }}"
       shell: |
         set -xe;
@@ -147,19 +153,36 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
-    - name: Rotate the CAs of the child (the API up, then down) with a new kubeconfig from the parent, test the child
+    - name: Rotate the CAs of the child from the parent without downtime, test the child
       environment: "{{ kubeadm_child_env }}"
       shell: |
         set -xe;
         ./tools/deployment/kubeadm-nopivot/050-rotate.sh
         ./tools/deployment/kubeadm/050-smoke-test.sh
-        API_DOWN=true ./tools/deployment/kubeadm-nopivot/050-rotate.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Uninstall the release on the parent, install it again, the child doesn't change
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/055-parent-loss.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Pivot to a release in the child, return to the one on the parent, test the child
+      environment: "{{ kubeadm_child_env }}"
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-nopivot/057-pivot.sh
         ./tools/deployment/kubeadm/050-smoke-test.sh
       args:
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
-    - name: Reconfigure and upgrade the child by Flux (day 2), test it
+    - name: Reconfigure and upgrade the child from the parent (day 2), test it
       environment: "{{ kubeadm_child_env }}"
       shell: |
         set -xe;

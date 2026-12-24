@@ -1,0 +1,147 @@
+{{/*
+Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{/* the child lifecycle manager on a parent cluster: builds the kubeconfig
+     of the cluster of the release into <fullname>-kubeconfig with an admin
+     client certificate issued with the CA <fullname>-ca, again before it
+     expires, and applies the manifests of the anchors to the child with it
+     (see its script, templates/bin/_manage_child_lifecycle.py.tpl). Ready
+     once the anchors of the child are. Unprivileged, for the restricted Pod Security level.
+     NOTE: it can be patched with
+     bundle.tpl."templates/_deployment-child-lifecycle-manager.yaml.patch"
+     (strategic merge patch) */}}
+{{- $envAll := index . 0 -}}
+{{- $mainDict := index . 1 -}}
+{{- $fullname := include "kubeadm.fullname" $envAll -}}
+{{- $labels := tuple $envAll "kubernetes" "kubernetes-kubeadm-child-lifecycle-manager" | include "kubeadm.labels" -}}
+{{- range $gate := list "secret_ca_tls" "secret_kubeconfig" "rbac_child_lifecycle_manager" -}}
+{{- if not (get $envAll.Values.manifests $gate) -}}
+{{- fail (printf "manifests.deployment_child_lifecycle_manager needs manifests.%s" $gate) -}}
+{{- end -}}
+{{- end -}}
+{{/* the archives, as the anchors have them */}}
+{{- $archives := list -}}
+{{- if get $mainDict "managerHasFs" -}}
+{{- range $archive := list "all" "ctrl" "all-pernode" "ctrl-pernode" -}}
+{{- if include "kubeadm.fs.hasFiles" (tuple (get $mainDict "fs") $archive) -}}
+{{- $archives = append $archives $archive -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-child-lifecycle-manager
+  labels:
+{{ $labels | indent 4 }}
+spec:
+  replicas: 1
+  # the anchors apply an upgrade node by node
+  progressDeadlineSeconds: {{ $envAll.Values.child_lifecycle_manager.progress_deadline }}
+  # one manager at a time
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+{{ $labels | indent 6 }}
+  template:
+    metadata:
+      labels:
+{{ $labels | indent 8 }}
+      annotations:
+        manage-child-lifecycle-hash: {{ tuple $envAll "templates/bin/_manage_child_lifecycle.py.tpl" | include "kubeadm.bundle.template" | sha256sum | quote }}
+        # a new CA restarts the manager: not ready until the kubeconfig has it
+        secret-ca-tls-hash: {{ tuple $envAll "templates/_secret-ca-tls.yaml" | include "kubeadm.bundle.template" | sha256sum | quote }}
+        # new manifests, files and phase-runner scripts too: not ready until
+        # the anchors of the child have them and the scripts are built
+        secret-child-manifests-hash: {{ tuple $envAll "templates/_secret-child-manifests.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" | sha256sum | quote }}
+{{- if get $mainDict "managerHasFs" }}
+        secret-daemonset_fs-hash: {{ tuple $envAll "templates/_secret-daemonset-fs.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" | sha256sum | quote }}
+{{- end }}
+{{- if get $mainDict "managerBuildsScripts" }}
+        secret-phase-runner-hash: {{ tuple $envAll "templates/_secret-phase-runner.yaml" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" | sha256sum | quote }}
+{{- end }}
+    spec:
+      serviceAccountName: {{ $fullname }}-child-lifecycle-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manage-child-lifecycle
+          image: {{ $envAll.Values.images.tags.child_lifecycle_manager }}
+          imagePullPolicy: {{ $envAll.Values.images.pull_policy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          command:
+            - python3
+            - /tmp/bin/manage_child_lifecycle
+          readinessProbe:
+            exec:
+              command:
+                - cat
+                - /tmp/manage-child-lifecycle/ready
+            periodSeconds: 10
+          volumeMounts:
+            - name: bin
+              mountPath: /tmp/bin
+{{- if $envAll.Values.manifests.secret_child_manifests }}
+            - name: child-manifests
+              mountPath: /run/child-manifests
+{{- end }}
+{{- range $archive := $archives }}
+            - name: fs-{{ $archive }}
+              mountPath: /run/fs/{{ $archive }}
+{{- end }}
+{{- if get $mainDict "managerBuildsScripts" }}
+            - name: phase-runner-template
+              mountPath: /run/phase-runner-template
+{{- end }}
+            - name: work
+              mountPath: /tmp/manage-child-lifecycle
+      volumes:
+        - name: bin
+          configMap:
+            name: {{ $fullname }}-child-lifecycle-manager
+            defaultMode: 0444
+{{- if $envAll.Values.manifests.secret_child_manifests }}
+        - name: child-manifests
+          secret:
+            secretName: {{ $fullname }}-child-manifests
+            defaultMode: 0444
+{{- end }}
+{{- range $archive := $archives }}
+        - name: fs-{{ $archive }}
+          secret:
+            secretName: {{ $fullname }}-fs-{{ $archive }}
+            defaultMode: 0444
+{{- end }}
+{{- if get $mainDict "managerBuildsScripts" }}
+        - name: phase-runner-template
+          secret:
+            secretName: {{ $fullname }}-phase-runner-template
+            defaultMode: 0444
+{{- end }}
+        - name: work
+          emptyDir:
+            medium: Memory

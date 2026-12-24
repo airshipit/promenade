@@ -59,13 +59,10 @@ spec:
       hostNetwork: true
       priorityClassName: system-node-critical
       tolerations:
-        - key: node-role.kubernetes.io/master
-          effect: NoSchedule
-        - key: node-role.kubernetes.io/control-plane
-          effect: NoSchedule
-        # hostNetwork: no need to wait for the CNI, reconcile can fix a NotReady node
-        - key: node.kubernetes.io/not-ready
-          operator: Exists
+        # any taint, e.g. of a node that isn't ready or has no CNI yet: reconcile
+        # can fix it, and the rollout doesn't count a node with a taint that
+        # isn't tolerated
+        - operator: Exists
           effect: NoSchedule
         - key: CriticalAddonsOnly
           operator: Exists

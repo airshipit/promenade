@@ -47,10 +47,11 @@ check_rollout() {
 
 check_node_readiness() {
   local not_ready
-  not_ready=$(kubectl get nodes \
+  if ! not_ready=$(kubectl get nodes \
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
-    awk '$2 != "True" {print $1}')
-  if [ -z "${not_ready}" ]; then
+    awk '$2 != "True" {print $1}'); then
+    check_result FAIL nodes "kubectl get nodes failed"
+  elif [ -z "${not_ready}" ]; then
     check_result OK nodes "all ready"
   else
     check_result FAIL nodes "not ready:" ${not_ready}
@@ -59,8 +60,12 @@ check_node_readiness() {
 
 # the static pods of the control plane on every control plane node
 check_control_plane() {
-  local node component ready
-  for node in $(kubectl get nodes -l {{ $masters.node_selector_key }}={{ $masters.node_selector_value }} -o jsonpath='{.items[*].metadata.name}'); do
+  local nodes node component ready
+  if ! nodes=$(kubectl get nodes -l {{ $masters.node_selector_key }}={{ $masters.node_selector_value }} -o jsonpath='{.items[*].metadata.name}'); then
+    check_result FAIL control-plane "kubectl get nodes failed"
+    return 0
+  fi
+  for node in ${nodes}; do
     for component in kube-apiserver kube-controller-manager kube-scheduler; do
       ready=$(kubectl -n kube-system get pod "${component}-${node}" \
         -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
@@ -77,15 +82,16 @@ check_versions() {
 {{- if $version }}
   local wrong
   # the nodes and the pods of another version as "<node|pod> <version|image>"
-  wrong=$(
+  if ! wrong=$(
     kubectl get nodes \
       -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.nodeInfo.kubeletVersion}{"\n"}{end}' |
-      awk '$2 != "{{ $version }}"'
+      awk '$2 != "{{ $version }}"' &&
     kubectl -n kube-system get pods -l 'component in (kube-apiserver,kube-controller-manager,kube-scheduler)' \
       -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{"\n"}{end}' |
       awk '$2 !~ /:{{ $version }}$/'
-  )
-  if [ -z "${wrong}" ]; then
+  ); then
+    check_result FAIL versions "kubectl get failed"
+  elif [ -z "${wrong}" ]; then
     check_result OK versions "kubelets and control plane {{ $version }}"
   else
     check_result FAIL versions "not {{ $version }}:"

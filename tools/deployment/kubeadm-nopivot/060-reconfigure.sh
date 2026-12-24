@@ -13,9 +13,9 @@
 
 # Day 2 reconfiguration of the child, No-Pivot: the change of the values
 # (day2/reconfigure.yaml) goes to the Secret values-day2-reconfigure, Flux
-# applies it to the chart in the child, then to the release on the parent.
-# The checks of 060-day2-reconfigure.sh: the anchors apply it to the control
-# plane (kubeadm upgrade node) and upgrade kube-vip.
+# applies it to the release on the parent, its child lifecycle manager to the
+# child. The checks of 060-day2-reconfigure.sh: the anchors apply it to the
+# control plane (kubeadm upgrade node) and upgrade kube-vip.
 
 set -exo pipefail
 
@@ -47,5 +47,3 @@ for name in ${CONTROL_PLANE}; do
   kubectl -n kube-system wait --timeout=300s pod "kube-vip-${name}" --for=condition=Ready
 done
 kubectl get --raw /livez
-
-./tools/deployment/kubeadm-nopivot/020-child-release.sh

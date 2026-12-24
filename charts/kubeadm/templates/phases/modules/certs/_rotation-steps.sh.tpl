@@ -3,7 +3,7 @@
 
 # The steps of the CA rotation without downtime (manifests.job_cert_rotation)
 # and of the renewal of the certificates kubeadm generates on a node.
-# certs_rotation_node_run runs them by jobs pinned to the nodes, a pass on all
+# certs_rotation_nodes_run runs them by jobs pinned to the nodes, a pass on all
 # the nodes before the next one.
 
 #!define: certs_rotation_run_step
@@ -11,7 +11,7 @@
 #!needs: kubeconfig_sync, kubelet_kubeconfig_sync_rc
 #!needs: compare_copy_file, node_files_match_fsgroup_source_rc
 #!needs: static_pods_stop, kubelet_restart_by_job
-#!needs: check_run, certs_served_check, check_static_pods, check_api
+#!needs: check_run, certs_served_check, certs_kubelet_served_check, check_static_pods, check_api
 #!needs: kubelet_mark_applied, kubeapiserver_mark_applied
 #!needs: kubeadm_cluster_info, certs_refresh_sa_in_selected_pods
 #!needs: kubeapiserver_wait_ready
@@ -162,7 +162,7 @@ _rotate_stale_rc() {
 # No vip_check: it syncs the VIP with the new values and restarts it
 _rotate_check() {
   sleep {{ $envAll.Values.anchor.reconcile.kubelet_settle_delay | int }}
-  check_run certs_served_check check_static_pods check_api
+  check_run certs_served_check certs_kubelet_served_check check_static_pods check_api
 }
 
 # restarts the static pods $@ of the node in this order, then kubelet (see

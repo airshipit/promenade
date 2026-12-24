@@ -5,6 +5,22 @@
 # steps do it; each one can be replaced in _overrides.sh.tpl. The steps aren't
 # called in conditions: errexit doesn't work inside a function called there.
 
+{{- if not $envAll.Values.deprecated.airship_migration.enabled }}
+
+#!define: reconcile_wait_node_bootstrapped
+#!needs: RECONCILE_DIR, node_info_load, node_info_field
+# waits for the end of the bootstrap of the node: kubelet registers it with the
+# labels of the anchor while kubeadm still runs. The bootstrap records the
+# kubelet files last. It fails when the anchor stops
+reconcile_wait_node_bootstrapped() {
+  until [ -n "$(node_info_field "$(node_info_load)" kubelet_applied)" ]; do
+    echo "waiting for the end of the bootstrap: the node has no annotation last-applied-kubelet-cfg-sha256. If the bootstrap is over without it, set it to any value: the reconcile applies the configuration again"
+    [ ! -e "${RECONCILE_DIR}/stop" ] || return 1
+    sleep 10
+  done
+}
+{{- end }}
+
 #!define: reconcile_preconditions
 #!needs: reconcile_wait_rebootstrap
 # waits or stops before the pass touches the node
@@ -14,6 +30,15 @@ reconcile_preconditions() {
 {{- if $envAll.Values.deprecated.wait_airship_join.enabled }}
   # on a new worker the join script of Airship removes kubectl when it ends
   [ "${NODE_ROLE}" == "master" ] || wait_airship_join #!needs: wait_airship_join
+{{- end }}
+{{- if not $envAll.Values.deprecated.airship_migration.enabled }}
+  #!needs: reconcile_wait_node_bootstrapped
+  {{- if $envAll.Values.deprecated.wait_airship_join.enabled }}
+  # the workers Airship joins have no annotations of the chart
+  [ "${NODE_ROLE}" != "master" ] || reconcile_wait_node_bootstrapped
+  {{- else }}
+  reconcile_wait_node_bootstrapped
+  {{- end }}
 {{- end }}
 
 {{- if $envAll.Values.manifests.job_cert_rotation }}
@@ -154,7 +179,16 @@ reconcile_ready() {
     sleep {{ $envAll.Values.anchor.reconcile.kubelet_settle_delay | int }}
   fi
 {{- if $envAll.Values.anchor.reconcile.checks }}
-  check_run{{ if $envAll.Values.anchor.reconcile.vip }} vip_check{{ end }} certs_served_check certs_expiry_check check_static_pods #!needs: check_run, certs_served_check, certs_expiry_check, check_static_pods{{ if $envAll.Values.anchor.reconcile.vip }}, vip_check{{ end }}
+  {{- $checks := list "certs_served_check" "certs_expiry_check" "check_static_pods" }}
+  {{- if $envAll.Values.anchor.reconcile.vip }}
+    {{- $checks = prepend $checks "vip_check" }}
+  {{- end }}
+  {{- if $envAll.Values.anchor.reconcile.kubelet_restart }}
+    {{- $checks = append $checks "certs_kubelet_served_check" }}
+  {{- else }}
+    {{- $checks = append $checks "certs_kubelet_served_warn" }}
+  {{- end }}
+  check_run {{ join " " $checks }} #!needs: check_run, {{ join ", " $checks }}
 {{- end }}
   touch "${RECONCILE_DIR}/ready"
 }

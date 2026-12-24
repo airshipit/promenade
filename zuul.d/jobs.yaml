@@ -263,24 +263,27 @@
     description: |
       No-Pivot: a parent cluster on the primary node (bootstrapped over ssh,
       Calico and the chart in kube-system, Flux) and a child cluster on the
-      other 4 nodes (3 control plane nodes, a worker) managed from it by
-      Flux. The release of the child on the parent, a HelmRelease with the
-      chart of the change served on the parent, builds the kubeconfig of the
-      child (the secrets builder issues an admin client certificate with the
-      CA) and has the bootstrap scripts of its nodes; a Job on the parent
-      runs them over ssh instead of a provisioner (simulated provisioning).
-      Then Flux deploys Cilium and the chart to the child with that
-      kubeconfig. The child has kube-vip: a static pod on the control plane
-      nodes, the leader announces the VIP of the control plane endpoint by
-      ARP on the overlay network. The VIP moved to another control plane node
-      (the static pod of the leader taken away) and the loss of the control
-      plane (all the control plane nodes reset after an etcd snapshot,
-      bootstrapped again with the etcd of the snapshot). The abrupt rotation
-      of the CAs, the API up, then down: the release on the parent issues a
-      new kubeconfig, Flux applies the new PKI to the child with it. Day 2 by
-      Flux: a reconfiguration and an upgrade to the next Kubernetes minor
-      version, kube-vip upgraded too, the child first, then the release on the
-      parent. Smoke tests after each step.
+      other 4 nodes (3 control plane nodes, a worker) managed from it. The
+      chart has one release for the child, on the parent, a HelmRelease of
+      Flux with the chart of the change served on the parent. Its child
+      lifecycle manager builds the kubeconfig of the child (an admin client
+      certificate issued with the CA) and applies the anchors to the child.
+      The release has the bootstrap scripts of the nodes too; a Job on the
+      parent runs them over ssh instead of a provisioner (simulated
+      provisioning). Flux deploys Cilium to the child with that kubeconfig.
+      The child has kube-vip: a static pod on the control plane nodes, the
+      leader announces the VIP of the control plane endpoint by ARP on the
+      overlay network. The VIP moved to another control plane node (the static
+      pod of the leader taken away) and the loss of the control plane (all the
+      control plane nodes reset after an etcd snapshot, bootstrapped again
+      with the etcd of the snapshot). The rotation of the CAs without
+      downtime: the manager runs it in the child and changes its own access.
+      The release uninstalled and installed again: the child doesn't change.
+      The pivot and the return: a release in the child adopts the anchors and
+      is uninstalled, then the release on the parent installs them again.
+      Day 2 by the values of the release: a reconfiguration and an upgrade to
+      the next Kubernetes minor version, kube-vip upgraded too. Smoke tests
+      after each step.
     voting: true
     timeout: 7200
     nodeset: airship-promenade-5nodes-noble

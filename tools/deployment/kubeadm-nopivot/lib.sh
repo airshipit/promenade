@@ -10,13 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Sourced by the scripts of the No-Pivot gate. The releases of the child are
-# HelmReleases of Flux on the parent, in the namespace of the child: kubeadm
-# (on the parent, 020-child-release.sh) and kubeadm-child (in the child with
-# the kubeconfig the first one builds, 040-child.sh). The values of the child
-# are Secrets values-<name>, one per values file, taken in this order:
+# Sourced by the scripts of the No-Pivot gate. The release of the child is the
+# HelmRelease kubeadm of Flux on the parent, in the namespace of the child
+# (020-child-release.sh), the chart has no release in the child. Its values are
+# Secrets values-<name>, one per values file, taken in this order:
 # orchestration, settings, version, pki, day2-reconfigure and day2-upgrade
-# (optional, day 2), on-parent (the first release only).
+# (optional, day 2), on-parent.
 
 : "${WORK_DIR:="${HOME}/kubeadm-gate"}"
 : "${KUBEADM_CHART:="./charts/kubeadm"}"
@@ -28,6 +27,8 @@
 # the Kubernetes version till day 2
 : "${DAY1_VALUES:="./tools/deployment/kubeadm/day1/version.yaml"}"
 : "${DAY2_DIR:="./tools/deployment/kubeadm/day2"}"
+# the values only the release on the parent has
+: "${ON_PARENT_VALUES:="./tools/deployment/kubeadm-nopivot/child-on-parent.yaml"}"
 # the namespace of the child on the parent
 : "${NAMESPACE:="kubeadm-child"}"
 : "${PARENT_KUBECONFIG:="${HOME}/.kube/config"}"
@@ -42,7 +43,7 @@ values_secret() {
     --dry-run=client -o yaml | parent apply -f -
 }
 
-# the valuesFrom of the HelmReleases with the Secrets of values_secret
+# the valuesFrom of the HelmRelease with the Secrets of values_secret
 values_from() {
   local name
   for name in orchestration settings version pki; do
@@ -51,11 +52,11 @@ values_from() {
   for name in day2-reconfigure day2-upgrade; do
     printf '    - {kind: Secret, name: values-%s, valuesKey: values.yaml, optional: true}\n' "${name}"
   done
+  echo '    - {kind: Secret, name: values-on-parent, valuesKey: values.yaml}'
 }
 
 # reconcile <HelmRelease> [timeout]: Flux applies the values now, waits until
-# the release is ready. Not flux reconcile: it fails at the first failed
-# attempt, even one Flux retries (RetryOnFailure)
+# the release is ready
 reconcile() {
   local at
   at=$(date +%s.%N)
@@ -67,18 +68,36 @@ reconcile() {
     --for=condition=Ready
 }
 
-# reconcile_child: kubeadm-child reconciled, its anchors rolled out in the child.
-# The release ready isn't enough: it was seen ready mid-rollout after
-# helm-controller restarted during the upgrade and repeated it
-reconcile_child() {
-  reconcile kubeadm-child 40m
-  kubectl -n kube-system rollout status daemonset/kubeadm-service-masters-anchor --timeout=1800s
-  kubectl -n kube-system rollout status daemonset/kubeadm-service-workers-anchor --timeout=1800s
+# child_kubeconfig: the kubeconfig the child lifecycle manager keeps goes to
+# ${WORK_DIR}/kubeconfig for the steps of the gate reaching the child
+child_kubeconfig() {
+  ( umask 077
+    parent -n "${NAMESPACE}" get secret kubeadm-service-kubeconfig -o jsonpath='{.data.value}' \
+      | base64 -d > "${WORK_DIR}/kubeconfig" )
+  test -s "${WORK_DIR}/kubeconfig"
 }
 
-# the helm test pod of the release in the child for 045-helm-test.sh
+# wait_child: the child lifecycle manager is ready, so are the anchors of the
+# child. They are checked in the child too: the manager itself is under test
+wait_child() {
+  parent -n "${NAMESPACE}" rollout status deployment/kubeadm-service-child-lifecycle-manager --timeout=1800s
+  child_kubeconfig
+  kubectl --kubeconfig "${WORK_DIR}/kubeconfig" -n kube-system rollout status \
+    daemonset/kubeadm-service-masters-anchor --timeout=60s
+  kubectl --kubeconfig "${WORK_DIR}/kubeconfig" -n kube-system rollout status \
+    daemonset/kubeadm-service-workers-anchor --timeout=60s
+}
+
+# reconcile_child: Flux applies the values of the child to the release on the
+# parent, which is ready once the anchors applied them to all the nodes
+reconcile_child() {
+  reconcile kubeadm 60m
+  wait_child
+}
+
+# the helm test pod of the chart in the child for 045-helm-test.sh
 # (050-smoke-test.sh), rendered with the values of the child and the extra
-# helm arguments: the test pod isn't run by Flux
+# helm arguments: the release on the parent doesn't have it
 helm_test_manifest() {
   ( umask 077
     ${HELM} template kubeadm "${KUBEADM_CHART}" --namespace kube-system \

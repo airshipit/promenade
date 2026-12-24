@@ -1,20 +1,16 @@
 # The release of the child cluster on the parent cluster (020-child-release.sh),
-# on top of the values of the child: the kubeconfig of the child built by the
-# secrets builder, the phase-runner scripts of its nodes and the tools running
-# them (030-provision.sh). Nothing for the nodes of the parent.
+# on top of the values of the child: the child lifecycle manager builds the
+# kubeconfig of the child and the phase-runner scripts of its nodes, applies the
+# anchors to it; the tools running the scripts (030-provision.sh). Nothing for
+# the nodes of the parent.
+phase_runner:
+  built_by: manager
+  compress_fs: tgz
 manifests:
-  configmap_bin: true
-  secret_daemonset_fs_all: false
-  secret_daemonset_fs_ctrl: false
-  secret_daemonset_fs_all_pernode: false
-  secret_daemonset_fs_ctrl_pernode: false
-  secret_phase_runner: true
   secret_tools: true
-  daemonset_masters: false
-  daemonset_workers: false
-  helm_test: false
-  rbac_anchor: false
-  deployment_secrets_builder: true
+  deployment_child_lifecycle_manager: true
   secret_kubeconfig: true
-  rbac_secrets_builder: true
+  rbac_child_lifecycle_manager: true
   secret_ca_tls: true
+  # the CAs of the child change without downtime (050-rotate.sh)
+  job_cert_rotation: true

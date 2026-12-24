@@ -540,7 +540,7 @@ bundle:
         else
           # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments
           "${HELM}" template ${CHART_ARGS} \
-            --set manifests.secret_phase_runner=true --set phase_runner.string_data=false \
+            --set phase_runner.string_data=false \
             --set phase_runner.profile="${profile}" --set phase_runner.nodename="${node}" \
             | sed -n 's/^ *script: *\(.*\)/\1/p' | base64 -d > "${file}"
         fi
@@ -694,7 +694,7 @@ bundle:
         echo "=== kubeadm init on ${FIRST_MASTER}"
         # the restored etcd data dir isn't empty
         [ "${#RESTORE[@]}" -eq 0 ] || KUBEADM_INIT+=(--ignore-preflight-errors=DirAvailable--var-lib-etcd)
-        start_node "${FIRST_MASTER}" --run ${RESTORE[@]+"${RESTORE[@]}"} -- kubeadm_run "${KUBEADM_INIT[@]}" -- kubelet_mark_applied -- kubeadm_mark_applied -- kubeapiserver_mark_applied -- check_run
+        start_node "${FIRST_MASTER}" --run ${RESTORE[@]+"${RESTORE[@]}"} -- kubeadm_run "${KUBEADM_INIT[@]}" -- kubeadm_mark_applied -- kubeapiserver_mark_applied -- kubelet_mark_applied -- check_run
         wait_nodes
 
         # the snapshot has the Node objects of the other control plane nodes,
@@ -721,7 +721,7 @@ bundle:
       for node in "${TARGETS[@]}"; do
         [ "${node}" != "${FIRST_MASTER}" ] || continue
         # shellcheck disable=SC2086 # the arguments of kubeadm
-        start_node "${node}" --run -- kubeadm_run ${KUBEADM_JOIN[${NODE_ROLE[${node}]}]} -- kubelet_mark_applied -- kubeadm_mark_applied -- kubeapiserver_mark_applied -- check_run
+        start_node "${node}" --run -- kubeadm_run ${KUBEADM_JOIN[${NODE_ROLE[${node}]}]} -- kubeadm_mark_applied -- kubeapiserver_mark_applied -- kubelet_mark_applied -- check_run
       done
       wait_nodes
       echo "The cluster is bootstrapped"
