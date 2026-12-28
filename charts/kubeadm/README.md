@@ -23,6 +23,11 @@ The bootstrap uses `helm template`, which generates a bash wrapper for `kubeadm 
 
 See the [reference orchestrations](overrides/reference/README.md).
 
+## Documentation
+
+* [Use cases](USECASES.md): the steps for every capability above;
+* [Design and configuration](DESIGN.md): how the chart is made and how to change what it does, from a value to a whole file.
+
 ## Usage
 
 ### Requirements
