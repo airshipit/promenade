@@ -13,10 +13,9 @@
 
 # Day 2 upgrade of the child to the next Kubernetes minor version, No-Pivot:
 # the version (day2/upgrade.yaml) goes to the Secret values-day2-upgrade, Flux
-# applies it to the chart in the child, then to the release on the parent (its
-# secrets builder takes the kubeadm of the new version). The checks of
-# 070-day2-upgrade.sh: the anchors upgrade the control plane, the addons, the
-# kubelets and CRI-O.
+# applies it to the release on the parent, its child lifecycle manager to the
+# child. The checks of 070-day2-upgrade.sh: the anchors upgrade the control
+# plane, the addons, the kubelets and CRI-O.
 
 set -exo pipefail
 
@@ -67,5 +66,3 @@ kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=300s
 kubectl -n kube-system rollout status deployment/coredns --timeout=300s
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
 kubectl get --raw /livez
-
-./tools/deployment/kubeadm-nopivot/020-child-release.sh

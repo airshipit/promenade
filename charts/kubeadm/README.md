@@ -19,7 +19,7 @@ The bootstrap uses `helm template`, which generates a bash wrapper for `kubeadm 
 * **rotate** the CAs abruptly via an external orchestrator (e.g. over ssh), whether the API is alive or not, and roll them back;
 * **restore** a lost control plane from an etcd snapshot;
 * provide the **VIP** of the control plane endpoint, haproxy or kube-vip;
-* Optional: be **managed from a parent cluster** (No-Pivot) - the release there builds the kubeconfig of the cluster with an admin certificate issued with its CA (`manifests.deployment_secrets_builder`).
+* Optional: be **managed from a parent cluster** (No-Pivot) - the release there builds the kubeconfig of the cluster with an admin certificate issued with its CA, and applies the anchors to the cluster with it, so the cluster needs no release of its own (`manifests.deployment_child_lifecycle_manager`). It can build the bootstrap scripts of many nodes too, as Secrets for cloud-init (`phase_runner.built_by: manager`).
 
 See the [reference orchestrations](overrides/reference/README.md).
 

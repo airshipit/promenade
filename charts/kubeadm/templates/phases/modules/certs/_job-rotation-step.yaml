@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{/* the job certs_rotation_node_run creates for certs_rotation_run_step
+{{/* the job certs_rotation_nodes_run creates for certs_rotation_run_step
      __STEP__ on the node __NODE_NAME__: the container of the anchors with the
      processes of the host (reconcile_guard looks for the reconcile passes).
      The role of the node is the third argument.

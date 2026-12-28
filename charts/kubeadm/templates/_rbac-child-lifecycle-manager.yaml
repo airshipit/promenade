@@ -14,23 +14,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{/* the service account of the secrets builder
-     (_deployment-secrets-builder.yaml): it reads the CA and writes the
-     kubeconfig, no other Secrets */}}
-{{- $envAll := . -}}
+{{/* the service account of the child lifecycle manager
+     (_deployment-child-lifecycle-manager.yaml): it reads the CA and writes the
+     kubeconfig and the phase-runner scripts it builds, no other Secrets */}}
+{{- $envAll := index . 0 -}}
+{{- $mainDict := index . 1 -}}
 
-{{- if $envAll.Values.manifests.rbac_secrets_builder }}
+{{- if $envAll.Values.manifests.rbac_child_lifecycle_manager }}
 {{- $fullname := include "kubeadm.fullname" $envAll }}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ $fullname }}-secrets-builder
+  name: {{ $fullname }}-child-lifecycle-manager
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ $fullname }}-secrets-builder
+  name: {{ $fullname }}-child-lifecycle-manager
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
@@ -38,18 +39,24 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: [{{ printf "%s-kubeconfig" $fullname | quote }}]
+    resourceNames:
+      - {{ $fullname }}-kubeconfig
+{{- if get $mainDict "managerBuildsScripts" }}
+{{- range $name, $_ := get $mainDict "phaseRunnerSecrets" }}
+      - {{ $name }}
+{{- end }}
+{{- end }}
     verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $fullname }}-secrets-builder
+  name: {{ $fullname }}-child-lifecycle-manager
 subjects:
   - kind: ServiceAccount
-    name: {{ $fullname }}-secrets-builder
+    name: {{ $fullname }}-child-lifecycle-manager
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ $fullname }}-secrets-builder
+  name: {{ $fullname }}-child-lifecycle-manager
 {{- end }}

@@ -11,12 +11,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Cilium and the chart deployed to the child by Flux on the parent, with the
-# kubeconfig the release on the parent builds (the Secret
-# kubeadm-service-kubeconfig, key value): the HelmReleases cilium-child and
-# kubeadm-child (lib.sh). The chart in the child is ready once the anchors
-# applied it to all the nodes. Cilium reaches the API by the VIP, plain
-# routing over the overlay network of the nodes, no hubble.
+# Cilium deployed to the child by Flux on the parent, the HelmRelease
+# cilium-child with the kubeconfig the release on the parent keeps (the Secret
+# kubeadm-service-kubeconfig, key value). The child lifecycle manager applies
+# the anchors to the child by itself once its API is up. Cilium reaches the
+# API by the VIP, plain routing over the overlay network of the nodes, no
+# hubble.
 
 set -exo pipefail
 
@@ -30,8 +30,6 @@ import sys, yaml
 values, settings = (yaml.safe_load(open(f)) for f in sys.argv[1:])
 endpoint = (settings.get("kubeconfig") or {}).get("controlPlaneEndpoint") or values["kubeconfig"]["controlPlaneEndpoint"]
 print(endpoint, values["network"]["pod_cidr"])' "${VALUES}" "${CHILD_SETTINGS}")
-CHART_VERSION=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["version"])' \
-  "${KUBEADM_CHART}/Chart.yaml")
 
 parent -n "${NAMESPACE}" apply -f - << EOF
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -66,42 +64,13 @@ spec:
     ipv4NativeRoutingCIDR: "${POD_CIDR}"
     hubble:
       enabled: false
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: kubeadm-child
-spec:
-  interval: 1h
-  releaseName: kubeadm
-  targetNamespace: kube-system
-  storageNamespace: kube-system
-  # the anchors apply an upgrade of Kubernetes node by node
-  timeout: 40m
-  upgrade:
-    # the anchors restart kube-vip and the control plane, the API of the
-    # child drops for a while: the wait fails, retried, never rolled back
-    strategy:
-      name: RetryOnFailure
-      retryInterval: 30s
-  kubeConfig:
-    secretRef:
-      name: kubeadm-service-kubeconfig
-  dependsOn:
-    - name: kubeadm
-  chart:
-    spec:
-      chart: kubeadm
-      version: "${CHART_VERSION}"
-      sourceRef:
-        kind: HelmRepository
-        name: kubeadm
-  valuesFrom:
-$(values_from)
 EOF
 reconcile cilium-child 15m
-reconcile_child
+wait_child
 helm_test_manifest
+
+# no release of the chart in the child
+test -z "$(kubectl -n kube-system get secret -l owner=helm,name=kubeadm -o name)"
 
 # the child: KUBECONFIG of the gate step, the kubeconfig of the release on the
 # parent

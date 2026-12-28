@@ -1,31 +1,15 @@
 {{/*
-  the script of the phase-runner Secrets, it runs the phases of
-  phase_runner.profile on the node
+  the template of the script of the phase-runner Secrets: it runs the phases of
+  phase_runner.profile on the node. @NODE_NAME@ is replaced with the name of the
+  node (empty without per-node files), @ARCHIVE@ with the base64 of the archive
+  with its files
 */}}
 {{- $envAll := index . 0 -}}
 {{- $mainDict := index . 1 -}}
-{{- $nodename := index . 2 -}}
 {{- $profile := $envAll.Values.phase_runner.profile -}}
 {{- if not (hasKey $envAll.Values.phase_runner.profiles $profile) -}}
 {{- fail (printf "phase_runner.profile %s isn't one of phase_runner.profiles" $profile) -}}
 {{- end -}}
-{{- $fs := dict -}}
-
-{{/* all the archives of the node in one, unpacked to /run/kubeadm/<archive> */}}
-{{- range $archive := list "all" "ctrl" -}}
-{{- range $k,$v := get (get $mainDict "fs") $archive -}}
-{{- $_ := set $fs (print $archive "/" $k) $v -}}
-{{- end -}}
-{{- end -}}
-{{- if ne $nodename "" -}}
-{{- range $archive := list "all-pernode" "ctrl-pernode" -}}
-{{- range $k,$v := get (get (get $mainDict "fs") $archive) $nodename | default dict -}}
-{{- $_ := set $fs (print $archive "/" $k) $v -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-
-
 #!/bin/bash
 # Copyright 2025 AT&T Intellectual Property.  All other rights reserved.
 #
@@ -55,7 +39,7 @@ echo Called with $# args: $@
 
 # not empty if the script was generated for one node, i.e. there are per-node
 # files
-expected_node_name="{{ $nodename }}"
+expected_node_name="@NODE_NAME@"
 if [ -n "${expected_node_name}" ]; then
   [ "${NODE_NAME}" != "${expected_node_name}" ] && echo "WARNING: Config for ${expected_node_name} is getting applied to ${NODE_NAME}"
 fi
@@ -65,23 +49,19 @@ ensure_fs() {
   local teepath=/dev/null # for debug
   [ -n "${ROOTFS}" ] && teepath="${ROOTFS}/tmp/fs.{{ $envAll.Values.phase_runner.compress_fs }}"
   mkdir -p -m 0700 "${ROOTFS}/run/kubeadm"
-{{ $archive := $fs | include "tar" -}}
-{{- if eq $envAll.Values.phase_runner.compress_fs "tar" -}}
+{{ if eq $envAll.Values.phase_runner.compress_fs "tar" -}}
   base64 -d << 'EOF_ARCHIVE_DATA' | tee "${teepath}" | tar -x -C "${ROOTFS}/run/kubeadm"
 {{ else if eq $envAll.Values.phase_runner.compress_fs "tgz" -}}
-  {{- $archive = (dict "content" $archive "calc_crc32" true ) | include "gzip" -}}
   base64 -d << 'EOF_ARCHIVE_DATA' | tee "${teepath}" | tar -xz -C "${ROOTFS}/run/kubeadm"
 {{ else -}}{{- fail (printf "Unsupported format %s" $envAll.Values.phase_runner.compress_fs ) -}}{{ end -}}
-{{- $archive | b64enc }}
+@ARCHIVE@
 EOF_ARCHIVE_DATA
 }
 cleanup_fs() {
-{{- $dirs := dict -}}
-{{- range $path, $_ := $fs -}}
-{{- $_ := set $dirs (index (splitList "/" $path) 0) true -}}
-{{- end -}}
-{{- range $dir, $_ := $dirs }}
-  rm -rf "${ROOTFS}/run/kubeadm/{{ $dir }}" || true
+{{- range $archive := list "all" "ctrl" "all-pernode" "ctrl-pernode" }}
+{{- if include "kubeadm.fs.hasFiles" (tuple (get $mainDict "fs") $archive) }}
+  rm -rf "${ROOTFS}/run/kubeadm/{{ $archive }}" || true
+{{- end }}
 {{- end }}
   echo "cleanup_fs is done"
 }

@@ -13,6 +13,7 @@ unset KUBECONFIG
 #   mock-kubeadm-fail, the start of the kubeadm arguments to fail on;
 #   mock-admin.conf, the admin.conf kubeadm writes;
 #   mock-pods, the pods kubectl lists by a selector;
+#   mock-node-info, the state of the node node_info_load reads;
 #   mock-job.yaml and mock-job-status, the job kubectl creates and its status;
 #   mock-state, the state ConfigMap of the rotation, mock-state-deleted once
 #   deleted;
@@ -98,11 +99,31 @@ case "$*" in
   # the pods of the selectors: namespace|owner kind|owner name|pod
   *" get pods --all-namespaces "*) cat "${ROOTFS}/mock-pods" 2> /dev/null ;;
   *" get replicaset "*) echo "Deployment/coredns" ;;
-  # the jobs certs_rotation_node_run creates: their manifest, their status
+  # the jobs certs_rotation_nodes_run creates: their manifest, their status
   "create -n "*" -f - -o name")
     cat > "${ROOTFS}/mock-job.yaml"
-    echo "job.batch/kubeadm-service-cert-rotation-x"
+    sed -n 's/^ *nodeName: /job for /p' "${ROOTFS}/mock-job.yaml" >> "${ROOTFS}/mock_calls.log"
+    if [ -f "${ROOTFS}/mock-workers" ]; then
+      sed -n 's|^ *nodeName: |job.batch/|p' "${ROOTFS}/mock-job.yaml"
+    else
+      echo "job.batch/kubeadm-service-cert-rotation-x"
+    fi
     ;;
+  # node-1 is done first, its job is deleted by the time node-2 is done
+  "get -n "*" job.batch/node-1 -o jsonpath="*)
+    [ ! -f "${ROOTFS}/mock-node-2-done" ] || exit 1
+    echo 1/
+    ;;
+  "get -n "*" job.batch/node-2 -o jsonpath="*)
+    if [ -f "${ROOTFS}/mock-node-2-seen" ]; then
+      touch "${ROOTFS}/mock-node-2-done"
+      cat "${ROOTFS}/mock-job-status"
+    else
+      touch "${ROOTFS}/mock-node-2-seen"
+      echo /
+    fi
+    ;;
+  "get -n "*" job.batch/node-"*" -o jsonpath="*) echo 1/ ;;
   "get -n "*" job.batch/kubeadm-service-cert-rotation-x -o jsonpath="*) cat "${ROOTFS}/mock-job-status" ;;
   # the state of the rotation: the files of mock-state
   "get configmap -n "*" kubeadm-service-cert-rotation") [ -d "${ROOTFS}/mock-state" ] || exit 1 ;;
@@ -127,8 +148,11 @@ case "$*" in
     rm -rf "${ROOTFS}/mock-state-deleted"
     mv "${ROOTFS}/mock-state" "${ROOTFS}/mock-state-deleted"
     ;;
+  "get node "*" -o jsonpath={.metadata.annotations.last-applied-kubeadm-cfg-sha256}"*)
+    cat "${ROOTFS}/mock-node-info" 2> /dev/null
+    ;;
   # a control plane node and a worker
-  "get nodes -l "*",!"*) echo node/node-1 ;;
+  "get nodes -l "*",!"*) cat "${ROOTFS}/mock-workers" 2> /dev/null || echo node/node-1 ;;
   "get nodes -l "*) echo node/node-0 ;;
 esac
 exit 0
@@ -313,7 +337,7 @@ run_phase_runner() {
     esac
   done
   echo "[Run #${RUN_COUNTER}] ${helm_args[*]+${helm_args[*]}} -- ${script_args[*]+${script_args[*]}}"
-  "${HELM:-helm}" template kubeadm ${helm_args[@]+"${helm_args[@]}"} --set manifests.secret_phase_runner=true |
+  "${HELM:-helm}" template kubeadm ${helm_args[@]+"${helm_args[@]}"} --set phase_runner.built_by=helm |
     "${YQ:-yq}" eval ". | select(.kind == \"Secret\" and .metadata.name == \"${secret}\") | .data.script | @base64d" \
     > "${ROOTFS}/tmp/script.sh" 2>/dev/null
   if [ ! -s "${ROOTFS}/tmp/script.sh" ]; then
@@ -785,7 +809,7 @@ echo "[extraction] the script of a node with sed and base64, as README.md shows"
 # suffix. Both tools read the same output, because the embedded tarballs have
 # the render time as mtime and two renders are never identical
 extract_rendered=$("${HELM:-helm}" template kubeadm "${uc0_full_1node[@]}" \
-  --set manifests.secret_phase_runner=true --set phase_runner.nodename=nodename0)
+  --set phase_runner.nodename=nodename0)
 extract_yq=$(echo "${extract_rendered}" | "${YQ:-yq}" eval \
   '. | select(.kind == "Secret" and .metadata.name == "kubeadm-service-phase-runner") | .data.script | @base64d')
 extract_sed=$(echo "${extract_rendered}" | sed -n 's/^ *script: *\(.*\)/\1/p' | base64 -d)
@@ -1093,6 +1117,7 @@ ca_guard_check "another CA on the node: not replaced" grep -qx "other-ca-crt" "$
 ca_guard_dir="$(pwd)/${ROOTFS}/reconcile"
 mkdir -p "${ca_guard_dir}"
 echo "ca-crt-placeholder" > "${ca_guard_pki}/ca.crt"
+echo "|kubelet-sha256|||||||" > "${ROOTFS}/mock-node-info"
 run_phase_runner "" -f ${ovrds}/uc0.yaml -f ${ovrds}/pki-ca.yaml --set anchor.reconcile.host_dir="${ca_guard_dir}" \
   --set manifests.job_cert_rotation=true \
   --set-json 'phase_runner.profiles.wait=["reconcile_preconditions"]' --set phase_runner.profile=wait > /dev/null
@@ -1112,6 +1137,17 @@ wait "${ca_guard_pid}" 2> /dev/null || true
 touch "${ca_guard_dir}/stop"
 ca_guard_check "the reconcile, another CA, the anchor stops: it ends" eval '! bash "${ROOTFS}/tmp/script.sh" > /dev/null 2>&1'
 rm -f "${ca_guard_dir}/stop"
+
+# the anchor may come to the node before its bootstrap ends
+echo "ca-crt-placeholder" > "${ca_guard_pki}/ca.crt"
+rm "${ROOTFS}/mock-node-info"
+touch "${ca_guard_dir}/stop"
+ca_guard_rerun
+ca_guard_check "the reconcile, the bootstrap goes on: it waits" ca_guard_log "waiting for the end of the bootstrap"
+rm -f "${ca_guard_dir}/stop"
+echo "|kubelet-sha256|||||||" > "${ROOTFS}/mock-node-info"
+ca_guard_rerun
+ca_guard_check "the reconcile, the bootstrap is over: it goes on" eval '! ca_guard_log "waiting for the end of the bootstrap"'
 
 rootfs_clean
 
@@ -1151,8 +1187,8 @@ printf '    - --cluster-signing-cert-file=/etc/kubernetes/pki/ca.crt\n    - --cl
 # the runs differ in their arguments only: the script is rendered once
 rotation_render() {
   "${HELM:-helm}" template kubeadm "${uc1_ca[@]}" -f ${ovrds}/pki-rotation.yaml -f ${ovrds}/rotation-mocks.yaml \
-    --set-json 'phase_runner.profiles.rotate=["kubeadm_sync","kubelet_sync_rc","certs_rotation_run_step","certs_rotation_node_run","certs_rotation_orchestrate"]' \
-    --set phase_runner.profile=rotate --set manifests.secret_phase_runner=true \
+    --set-json 'phase_runner.profiles.rotate=["kubeadm_sync","kubelet_sync_rc","certs_rotation_run_step","certs_rotation_nodes_run","certs_rotation_orchestrate"]' \
+    --set phase_runner.profile=rotate --set phase_runner.built_by=helm \
     --set anchor.reconcile.kubelet_settle_delay=0 "$@" |
     "${YQ:-yq}" '. | select(.kind == "Secret" and .metadata.name == "kubeadm-service-phase-runner") | .data.script | @base64d' \
     > "${ROOTFS}/tmp/rotation.sh"
@@ -1311,7 +1347,7 @@ rotation_job() {
   "${YQ:-yq}" "$1" "${ROOTFS}/mock-job.yaml"
 }
 echo "1/" > "${ROOTFS}/mock-job-status"
-rotation_check "the job of a step on a worker passes" rotation_run certs_rotation_node_run node-1 worker 2
+rotation_check "the job of a step on a worker passes" rotation_run certs_rotation_nodes_run node-1 worker 2
 rotation_check "the job: pinned to the node" test "$(rotation_job .spec.template.spec.nodeName)" = node-1
 rotation_check "the job: named by the node" test "$(rotation_job .metadata.generateName)" = kubeadm-service-cert-rotation-step-node-1-
 rotation_check "the job: certs_rotation_run_step of the step" \
@@ -1328,7 +1364,7 @@ rotation_check "the job on a worker: no ctrl files" eval '! rotation_job ".spec.
 rotation_check "the job: the files of all the nodes" eval 'rotation_job ".spec.template.spec.volumes[].name" | grep -q "^fs-all$"'
 echo "/1" > "${ROOTFS}/mock-job-status"
 : > "${ROOTFS}/mock_calls.log"
-rotation_check "a failed job fails" eval '! rotation_run certs_rotation_node_run node-1 worker 2'
+rotation_check "a failed job fails" eval '! rotation_run certs_rotation_nodes_run node-1 worker 2'
 assert_logged "kubectl logs -n kube-system job.batch/kubeadm-service-cert-rotation-x" "rotation: the log of the failed job"
 
 # the rotation over the nodes: the jobs of the steps succeed
@@ -1360,6 +1396,38 @@ cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state"
 echo 15 > "${ROOTFS}/mock-state/done"
 rotation_check "a rerun passes" rotation_run certs_rotation_orchestrate
 rotation_check "a rerun: the actions not done" test "$(rotation_steps)" = "=== 16: unlock node-1;=== 17: unlock node-0;"
+# the workers in groups of 25%, rounded up
+cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state-one"
+rm -rf "${ROOTFS}/mock-state"
+rotation_groups() {
+  local jobs="$1"
+  shift
+  rm -f "${ROOTFS}"/mock-node-2-*
+  printf 'node/node-%s\n' ${jobs} > "${ROOTFS}/mock-workers"
+  rotation_run "$@"
+}
+rotation_check "5 workers: passes" rotation_groups "3 4 5 6 7" certs_rotation_orchestrate
+rotation_check "5 workers: two at once" test "$(rotation_steps | tr ';' '\n' | grep ': 2 ' | cut -d ' ' -f 3- | tr '\n' ';')" = \
+  "2 node-0;2 node-3,node-4;2 node-5,node-6;2 node-7;"
+# the job of node-1 is deleted while the step waits for node-2
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "a step on two workers: passes" rotation_groups "2 1" certs_rotation_nodes_run node-2,node-1 worker 2
+assert_before "job for node-1" "kubectl get -n" "rotation: a step on two workers: both jobs, then the wait"
+echo "/1" > "${ROOTFS}/mock-job-status"
+rotation_check "a step on two workers: one fails, the step too" eval \
+  '! rotation_groups "2 1" certs_rotation_nodes_run node-2,node-1 worker 2'
+echo "1/" > "${ROOTFS}/mock-job-status"
+rm -rf "${ROOTFS}/mock-workers" "${ROOTFS}"/mock-node-2-* "${ROOTFS}/mock-state-deleted"
+mv "${ROOTFS}/mock-state-one" "${ROOTFS}/mock-state-deleted"
+# the first part of the child lifecycle manager, from the start of the rotation
+cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state"
+echo 0 > "${ROOTFS}/mock-state/done"
+rotation_check "until pass 3: passes" rotation_run certs_rotation_orchestrate until-pass-3
+rotation_check "until pass 3: the next action is the first one of pass 3" test \
+  "$(sed -n "$(($(cat "${ROOTFS}/mock-state/done") + 1))p" "${ROOTFS}/mock-state/actions")" = "3 node-0 master"
+rotation_check "until pass 3, a rerun: passes" rotation_run certs_rotation_orchestrate until-pass-3
+rotation_check "then the rest: passes" rotation_run certs_rotation_orchestrate
+rotation_check "then the rest: all the actions done" grep -qx 17 "${ROOTFS}/mock-state-deleted/done"
 # other CAs in the values during a rotation
 cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state"
 echo other > "${ROOTFS}/mock-state/target"
@@ -2055,50 +2123,265 @@ tools_error() {
 tools_check "the error of openssl is shown" tools_error
 rm -rf "${tools_dir}"
 
-# for a parent cluster: the CA as a tls Secret and the secrets builder, which
-# builds the kubeconfig of the cluster with an admin certificate issued with it
+# for a parent cluster: the CA as a tls Secret and the child lifecycle
+# manager, which builds the kubeconfig of the cluster with an admin certificate
+# issued with it. The manifests of the anchors are in a Secret for the child
 
-echo "[parent] the CA secret, the secrets builder"
+echo "[parent] the CA secret, the child lifecycle manager"
 parent_check() { assert_passes parent "$@"; }
 parent_dir=$(mktemp -d)
-parent_values=(-f kubeadm/overrides/test/pki-ca.yaml --set cluster_config.kubernetesVersion=v1.37.0
+parent_values=(-f kubeadm/overrides/test/pki-ca.yaml
   --set kubeconfig.controlPlaneEndpoint=10.0.0.10:6443 --set manifests.secret_ca_tls=true
-  --set manifests.secret_kubeconfig=true --set manifests.deployment_secrets_builder=true
-  --set manifests.rbac_secrets_builder=true)
+  --set manifests.secret_kubeconfig=true --set manifests.deployment_child_lifecycle_manager=true
+  --set manifests.rbac_child_lifecycle_manager=true --set manifests.job_cert_rotation=true
+  --set manifests.etcd_service=true)
 "${HELM:-helm}" template kubeadm kubeadm > "${parent_dir}/default.yaml"
-"${HELM:-helm}" template kubeadm kubeadm "${parent_values[@]}" > "${parent_dir}/parent.yaml"
+"${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" > "${parent_dir}/parent.yaml"
+# the release the child would have of the same values
+"${HELM:-helm}" template kubeadm kubeadm -n kube-system "${parent_values[@]}" \
+  --set manifests.deployment_child_lifecycle_manager=false > "${parent_dir}/release.yaml"
+"${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" \
+  --set manifests.secret_child_manifests=false > "${parent_dir}/kubeconfig-only.yaml"
+# $1 is the key of the Secret with the manifests of the child
+parent_child_manifests() {
+  "${YQ:-yq}" "select(.kind == \"Secret\" and .metadata.name == \"kubeadm-service-child-manifests\") | .data[\"$1\"] | @base64d" \
+    "${parent_dir}/parent.yaml"
+}
+# the files the child lifecycle manager of the release $1 has mounted go to $2:
+# manifests.json, fs and phase-runner-template, its script goes to $2 too. The
+# other Secrets go to secrets
+parent_manager_files() {
+  "${YQ:-yq}" -o=json -I=0 'select(.kind == "Secret" or .kind == "ConfigMap")' "$1" | python3 -c '
+import base64, json, os, sys
+root = sys.argv[1]
+for line in filter(str.strip, sys.stdin):
+    item = json.loads(line)
+    kind, name = item["kind"], item["metadata"]["name"]
+    files = {key: base64.b64decode(value) if kind == "Secret" else value.encode()
+             for key, value in (item.get("data") or {}).items()}
+    path = f"{root}/secrets/{name}"
+    if name.endswith("-phase-runner-template"):
+        path = f"{root}/phase-runner-template"
+    elif "-fs-" in name:
+        path = f"{root}/fs/" + name.split("-fs-")[1]
+    elif name.endswith(("-child-manifests", "-child-lifecycle-manager")):
+        path = root
+        files = {{"manage_child_lifecycle": "manage_child_lifecycle.py"}.get(key, key): value
+                 for key, value in files.items()}
+    os.makedirs(path, exist_ok=True)
+    for key, value in files.items():
+        open(f"{path}/{key}", "wb").write(value)' "$2"
+}
+parent_manager_files "${parent_dir}/parent.yaml" "${parent_dir}"
+# the objects the manager applies to the child
+python3 -B - "${parent_dir}" << 'EOF' | "${YQ:-yq}" -p=json -o=yaml '.items[] | split_doc' > "${parent_dir}/manifests.yaml"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import manage_child_lifecycle as manager
+manager.MANIFESTS, manager.FS = f"{sys.argv[1]}/manifests.json", f"{sys.argv[1]}/fs"
+print(json.dumps({"items": manager.child_items()}))
+EOF
+parent_child_manifests cert-rotation-orchestrator.json > "${parent_dir}/cert-rotation-orchestrator.yaml"
 # the value of the yq expression on the object of the file is the expected one
 parent_eq() {
   [ "$("${YQ:-yq}" "select(.kind == \"$2\" and .metadata.name == \"$3\") | $4" "${parent_dir}/$1")" = "$5" ]
 }
 parent_absent() {
-  [ -z "$("${YQ:-yq}" 'select(.metadata.name == "kubeadm-service-ca" or .metadata.name == "kubeadm-service-kubeconfig" or .metadata.name == "kubeadm-service-secrets-builder") | .kind' "${parent_dir}/default.yaml")" ]
+  [ -z "$("${YQ:-yq}" 'select(.metadata.name == "kubeadm-service-ca" or .metadata.name == "kubeadm-service-kubeconfig" or .metadata.name == "kubeadm-service-child-lifecycle-manager") | .kind' "${parent_dir}/default.yaml")" ]
 }
-# the script of the secrets builder is valid Python
+# the objects of the file $1, sorted, without the ones only the parent has and
+# the test pod. The empty lines a string ends with depend on what follows it
+parent_objects() {
+  "${YQ:-yq}" -o=json -I=0 'select(. != null) |
+    select(.metadata.name | test("-(ca|kubeconfig|child-lifecycle-manager|child-manifests|test)$") | not) |
+    (.. | select(tag == "!!str")) |= sub("\n+$", "") | sort_keys(..)' "${parent_dir}/$1" | sort
+}
+parent_child_same() {
+  local child release
+  child=$(for file in manifests.yaml cert-rotation-orchestrator.yaml; do parent_objects "${file}"; done | sort)
+  release=$(parent_objects release.yaml)
+  [ -n "${child}" ] && [ "${child}" = "${release}" ]
+}
+# the parent has only the archives for the child
+parent_release_clean() {
+  [ "$(parent_objects parent.yaml | "${YQ:-yq}" -p=json -o=tsv '[.kind, .metadata.name]' | grep . | sort)" = \
+    "$(printf '%s\t%s\n' Secret kubeadm-service-fs-all Secret kubeadm-service-fs-ctrl)" ]
+}
+# the manager builds the scripts Helm renders. $1 is the format of the archive,
+# the rest are helm arguments
+parent_scripts() {
+  local dir="${parent_dir}/scripts" format="$1" way
+  shift
+  rm -rf "${dir}"
+  for way in helm manager; do
+    mkdir -p "${dir}/${way}"
+    "${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" "$@" \
+      --set phase_runner.compress_fs="${format}" --set phase_runner.built_by="${way}" > "${dir}/${way}.yaml" || return 1
+    parent_manager_files "${dir}/${way}.yaml" "${dir}/${way}"
+  done
+  python3 -B - "${dir}" "${format}" > /dev/null << 'EOF'
+import base64, glob, io, os, re, sys, tarfile
+root, compress = sys.argv[1:]
+sys.path.insert(0, f"{root}/manager")
+import manage_child_lifecycle as manager
+manager.FS, manager.PHASE_RUNNER_TEMPLATE = f"{root}/manager/fs", f"{root}/manager/phase-runner-template"
+built, patches = {}, []
+manager.secret_data = lambda name: built.get(name, {})
+manager.secret_patch = lambda name, data: (built.update({name: data}), patches.append(name))
+manager.phase_runner_sync()
+manager.phase_runner_sync()
+rendered = {path.split("/")[-2]: open(path, "rb").read()
+            for path in glob.glob(f"{root}/helm/secrets/*-phase-runner*/script")}
+# once, the second time they are the same. The release has the Secrets empty
+assert rendered and sorted(patches) == sorted(rendered)
+assert all(not os.listdir(f"{root}/manager/secrets/{name}") for name in rendered)
+
+def parts(script):
+    """the text without the archive, the files of the archive"""
+    text, archive, end = re.split(rb'(?<=/run/kubeadm"\n)(\S+)(?=\nEOF_ARCHIVE_DATA)', script)
+    data = base64.b64decode(archive)
+    assert data.startswith(b"\x1f\x8b") == (compress == "tgz")
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        files = {item.name: (item.mode, item.uid, item.gid, item.type, tar.extractfile(item).read()) for item in tar}
+    return text + end, files
+
+for name, script in rendered.items():
+    text, files = parts(built[name]["script"])
+    assert files and (text, files) == parts(script), name
+EOF
+}
+# the script of the child lifecycle manager is valid Python
 parent_script() {
-  "${YQ:-yq}" 'select(.kind == "ConfigMap" and .metadata.name == "kubeadm-service-bin") | .data.build_secrets' \
-    "${parent_dir}/parent.yaml" > "${parent_dir}/build_secrets.py"
-  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "${parent_dir}/build_secrets.py"
+  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "${parent_dir}/manage_child_lifecycle.py"
+}
+# the script builds the kubeconfig for a CA followed by another one. The openssl
+# of the image has -not_before, -not_after and -quiet, the one here may not:
+# they are taken away and the dates are printed
+parent_kubeconfig() {
+  local real name dir="${parent_dir}/kubeconfig"
+  real=$(command -v openssl)
+  mkdir -p "${dir}/bin"
+  cat > "${dir}/bin/openssl" << EOF
+#!/bin/bash
+args=()
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -not_before|-not_after) echo "\$1 \$2" >> "${dir}/dates"; shift ;;
+    -quiet) ;;
+    *) args+=("\$1") ;;
+  esac
+  shift
+done
+exec "${real}" "\${args[@]}"
+EOF
+  chmod +x "${dir}/bin/openssl"
+  for name in ca other; do
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "${dir}/${name}.key" -subj "/CN=${name}" -days 2 \
+      -out "${dir}/${name}.crt" 2> /dev/null
+  done
+  cat "${dir}/ca.crt" "${dir}/other.crt" > "${dir}/both.crt"
+  PATH="${dir}/bin:${PATH}" python3 -B - "${parent_dir}" "${dir}" 2> /dev/null << 'EOF' || return 1
+import sys
+sys.path.insert(0, sys.argv[1])
+import manage_child_lifecycle as manager
+manager.WORK = work = sys.argv[2]
+ca = {key: open(f"{work}/{name}", "rb").read() for key, name in (("tls.crt", "both.crt"), ("tls.key", "ca.key"))}
+data = manager.kubeconfig_build(ca, "10.0.0.10:6443")
+for name in ("value", "expires"):
+    open(f"{work}/{name}", "wb").write(data[name])
+EOF
+  [ ! -e "${dir}/pki/ca.key" ] || return 1
+  [ "$("${YQ:-yq}" '.clusters[0].cluster.server + " " + .current-context' "${dir}/value")" = \
+    "https://10.0.0.10:6443 kubeadm-parent-admin@kubernetes" ] || return 1
+  "${YQ:-yq}" '.clusters[0].cluster.certificate-authority-data | @base64d' "${dir}/value" | diff -B - "${dir}/ca.crt" || return 1
+  "${YQ:-yq}" '.users[0].user.client-certificate-data | @base64d' "${dir}/value" > "${dir}/client.crt"
+  "${YQ:-yq}" '.users[0].user.client-key-data | @base64d' "${dir}/value" > "${dir}/client.key"
+  openssl verify -CAfile "${dir}/ca.crt" -purpose sslclient "${dir}/client.crt" > /dev/null || return 1
+  [ "$(openssl x509 -in "${dir}/client.crt" -noout -pubkey)" = "$(openssl pkey -in "${dir}/client.key" -pubout)" ] || return 1
+  openssl x509 -in "${dir}/client.crt" -noout -subject -nameopt RFC2253 \
+    | grep -qx "subject=CN=kubeadm-parent-admin,O=kubeadm:cluster-admins" || return 1
+  python3 - "${dir}" "$(openssl x509 -in "${dir}/ca.crt" -noout -startdate)" << 'EOF'
+import ssl, sys, time
+dates = dict(line.split() for line in open(f"{sys.argv[1]}/dates"))
+expires = int(open(f"{sys.argv[1]}/expires").read())
+utc = lambda at: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(at))
+assert dates == {"-not_before": utc(ssl.cert_time_to_seconds(sys.argv[2].split("=")[1])), "-not_after": utc(expires)}
+assert abs(expires - time.time() - 8760 * 3600) < 600
+EOF
+}
+# child_sync with a child that has the objects of a Helm release, then with an
+# API that has a certificate of another CA, then without an API
+parent_child_sync() {
+  python3 -B - "${parent_dir}" > /dev/null << 'EOF'
+import json, ssl, sys, urllib.error
+sys.path.insert(0, sys.argv[1])
+import manage_child_lifecycle as manager
+manager.MANIFESTS, manager.FS = f"{sys.argv[1]}/manifests.json", f"{sys.argv[1]}/fs"
+items = manager.child_items()
+manager.ROTATION_JOB = f"{sys.argv[1]}/no-job.json"
+manager.kubeconfig_patch = lambda data: None
+annotations, methods, failure = {}, [], None
+
+class Child(manager.Child):
+    def __init__(self, kubeconfig):
+        pass
+    def path(self, version, kind, namespace=None):
+        return f"/{kind}"
+    def request(self, method, path, body=None, **query):
+        methods.append(method)
+        if failure:
+            raise urllib.error.URLError(failure)
+        return {"metadata": {"uid": "1", "generation": 1, "annotations": annotations}, "kind": path.split("/")[1],
+                "status": {"observedGeneration": 1}, "items": []}
+
+manager.Child = Child
+sync = lambda: manager.child_sync(items, {"value": b""}, False)
+assert sync() and "PATCH" in methods
+annotations["meta.helm.sh/release-name"] = "kubeadm"
+methods.clear()
+assert not sync() and set(methods) == {"GET"}
+failure = ssl.SSLCertVerificationError("another CA")
+assert not sync()
+failure = ConnectionRefusedError()
+assert sync()
+EOF
 }
 parent_check "nothing by default" parent_absent
-parent_check "no script by default" parent_eq default.yaml ConfigMap kubeadm-service-bin '.data | has("build_secrets")' false
 parent_check "ca: tls secret" parent_eq parent.yaml Secret kubeadm-service-ca .type kubernetes.io/tls
 parent_check "ca: certificate" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.crt"] | @base64d' ca-crt-placeholder
 parent_check "ca: key" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.key"] | @base64d' ca-key-placeholder
 parent_check "the kubeconfig secret without data" parent_eq parent.yaml Secret kubeadm-service-kubeconfig 'has("data")' false
-parent_check "secrets builder: the script" parent_script
-parent_check "secrets builder: the endpoint" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
-  '.data.build_secrets | test("ENDPOINT = \"10.0.0.10:6443\"")' true
-parent_check "secrets builder: the admin of admin_credentials" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
-  '.data.build_secrets | test("ORGANIZATIONS = \\[\"kubeadm:cluster-admins\"\\]")' true
-parent_check "secrets builder: the kubeadm of the cluster" parent_eq parent.yaml ConfigMap kubeadm-service-bin \
-  '.data.build_secrets | test("KUBEADM_URL = \"https://dl.k8s.io/release/v1.37.0/bin/linux/\\$\\{arch\\}/\\$\\{name\\}\"")' true
-parent_check "secrets builder: unprivileged" parent_eq parent.yaml Deployment kubeadm-service-secrets-builder \
+parent_check "the child gets what a release of the same values has" parent_child_same
+parent_check "nothing of the anchors on the parent" parent_release_clean
+parent_check "the child gets the anchors in its own namespace" parent_eq manifests.yaml ServiceAccount kubeadm \
+  .metadata.namespace kube-system
+parent_check "the child manifests don't start the rotation" parent_eq manifests.yaml Job \
+  "$("${YQ:-yq}" .metadata.name "${parent_dir}/cert-rotation-orchestrator.yaml")" .kind ""
+parent_check "only the kubeconfig: no child manifests" parent_eq kubeconfig-only.yaml Secret kubeadm-service-child-manifests .kind ""
+parent_check "only the kubeconfig: no archives" parent_eq kubeconfig-only.yaml Secret kubeadm-service-fs-ctrl .kind ""
+parent_check "only the kubeconfig: the manager doesn't mount them" parent_eq kubeconfig-only.yaml Deployment kubeadm-service-child-lifecycle-manager \
+  '.spec.template.spec.volumes | map(.name) | join(",")' bin,work
+parent_check "child lifecycle manager: the script" parent_script
+for format in tar tgz; do
+  parent_check "child lifecycle manager: the phase-runner script, ${format}" parent_scripts "${format}"
+  parent_check "child lifecycle manager: the phase-runner scripts with per-node files, ${format}" parent_scripts "${format}" \
+    -f kubeadm/overrides/test/pki-full-genesis.yaml -f kubeadm/overrides/test/pki-full-node0.yaml \
+    -f kubeadm/overrides/test/pki-full-node1-4.yaml
+done
+parent_check "child lifecycle manager: the scripts with only the kubeconfig" parent_scripts tar \
+  --set manifests.secret_child_manifests=false
+parent_check "child lifecycle manager: one release manages the child, ready only without a child or with its CA" parent_child_sync
+parent_check "child lifecycle manager: the endpoint" parent_eq parent.yaml ConfigMap kubeadm-service-child-lifecycle-manager \
+  '.data.manage_child_lifecycle | test("ENDPOINT = \"10.0.0.10:6443\"")' true
+parent_check "child lifecycle manager: the admin of admin_credentials" parent_eq parent.yaml ConfigMap kubeadm-service-child-lifecycle-manager \
+  '.data.manage_child_lifecycle | test("ORGANIZATIONS = \\[\"kubeadm:cluster-admins\"\\]")' true
+parent_check "child lifecycle manager: the kubeconfig" parent_kubeconfig
+parent_check "child lifecycle manager: unprivileged" parent_eq parent.yaml Deployment kubeadm-service-child-lifecycle-manager \
   '(.spec.template.spec.securityContext.runAsNonRoot | tostring) + " " + .spec.template.spec.containers[0].securityContext.capabilities.drop[0] + " " + (.spec.template.spec.volumes | map(has("hostPath")) | any | tostring)' \
   "true ALL false"
-parent_check "secrets builder: reads only the ca secret" parent_eq parent.yaml Role kubeadm-service-secrets-builder \
+parent_check "child lifecycle manager: reads only the ca secret" parent_eq parent.yaml Role kubeadm-service-child-lifecycle-manager \
   '.rules[0].resourceNames | join(",")' kubeadm-service-ca
-parent_check "secrets builder: writes only the kubeconfig secret" parent_eq parent.yaml Role kubeadm-service-secrets-builder \
+parent_check "child lifecycle manager: writes only the kubeconfig secret" parent_eq parent.yaml Role kubeadm-service-child-lifecycle-manager \
   '(.rules[1].resourceNames | join(",")) + " " + (.rules[1].verbs | join(","))' "kubeadm-service-kubeconfig get,patch"
 # the rendering fails with the message
 parent_fails() {
@@ -2109,8 +2392,12 @@ parent_fails() {
 }
 parent_check "ca without certs fails" parent_fails "needs certs.ca.crt and certs.ca.key" \
   --set manifests.secret_ca_tls=true
-parent_check "secrets builder without the version fails" parent_fails "needs cluster_config.kubernetesVersion" \
-  --set manifests.deployment_secrets_builder=true
+parent_check "the scripts by the manager without it fail" parent_fails "needs manifests.deployment_child_lifecycle_manager" \
+  --set phase_runner.built_by=manager
+for gate in secret_ca_tls secret_kubeconfig rbac_child_lifecycle_manager; do
+  parent_check "child lifecycle manager without ${gate} fails" parent_fails "needs manifests.${gate}" \
+    "${parent_values[@]}" --set "manifests.${gate}=false"
+done
 rm -rf "${parent_dir}"
 
 echo "[appVersion] the version the upgrade gate ends with"

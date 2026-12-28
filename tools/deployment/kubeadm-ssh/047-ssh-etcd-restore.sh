@@ -69,9 +69,10 @@ ${SSH} "${FIRST_IP}" "sudo mv /var/lib/etcd/gate-snapshot.db ${SNAPSHOT}"
 kubectl -n default create configmap etcd-restore-after --from-literal=step=after
 
 # the control plane is lost: kubeadm reset empties the etcd data dir only in
-# the skipped phase, so the data is removed here
+# the skipped phase, so the data is removed here. The directory stays, it is a
+# mount in the gates
 while read -r _ ip; do
-  ${SSH} "${ip}" 'sudo kubeadm reset -f --skip-phases=remove-etcd-member && sudo rm -rf /var/lib/etcd' < /dev/null
+  ${SSH} "${ip}" 'sudo kubeadm reset -f --skip-phases=remove-etcd-member && sudo find /var/lib/etcd -mindepth 1 -delete' < /dev/null
 done <<< "${CONTROL_PLANE}"
 
 # shellcheck disable=SC2086 # CHART_ARGS is a list of arguments

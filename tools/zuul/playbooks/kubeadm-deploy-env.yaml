@@ -78,6 +78,16 @@
         name: deploy-env
         tasks_from: overlay.yaml
 
+    # The disks of the clouds stall for up to 25s, etcd loses its leader and the
+    # API doesn't answer. kubeadm takes the mount as an empty directory
+    - name: Data directory of etcd in memory
+      shell: |
+        set -xe;
+        mkdir -p /var/lib/etcd
+        mount -t tmpfs -o size=1g,mode=0700 tmpfs /var/lib/etcd
+      args:
+        executable: /bin/bash
+
     # used by tools/deployment/kubeadm scripts
     - name: Install packages
       apt:

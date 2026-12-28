@@ -185,6 +185,9 @@ certs:
     # wait for kubelet to renew their tokens; false waits an hour for kubelet
     # to renew them all
     force_sa_refresh: true
+    # the workers rotated at once, in percent, rounded up: only kubelet restarts
+    # there, the pods stay. The control plane nodes go one by one
+    workers_percent: 25
   # the renewal of the certificates kubeadm generates (with the CAs only in the
   # values, manifests.cronjob_cert_renewal): the CronJob runs kubeadm certs
   # renew on the control plane nodes one by one, on those where one of them
@@ -489,8 +492,8 @@ vip:
 # chart-wide parameters
 #
 
-# the admin client certificate the secrets builder issues on a parent cluster
-# (manifests.deployment_secrets_builder), kubeadm binds the group
+# the admin client certificate the child lifecycle manager issues on a parent
+# cluster (manifests.deployment_child_lifecycle_manager), kubeadm binds the group
 # kubeadm:cluster-admins to cluster-admin; the durations in h, m and s
 admin_credentials:
   common_name: kubeadm-parent-admin
@@ -498,6 +501,15 @@ admin_credentials:
     - kubeadm:cluster-admins
   duration: 8760h
   renew_before: 720h
+
+# the child cluster of a release on a parent cluster
+# (manifests.deployment_child_lifecycle_manager)
+child_lifecycle_manager:
+  # the namespace of the chart in the child
+  namespace: kube-system
+  # seconds the anchors of the child have to get ready before the Deployment
+  # of the manager is reported failed
+  progress_deadline: 3600
 
 # the Service of etcd
 etcd_service:
@@ -545,7 +557,8 @@ anchor:
     # the anchor becomes ready only after the node checks pass. They check that
     # the VIP follows the apiservers, that the apiserver, etcd and kubelet
     # serve the certificates of their files and that the API shows the static
-    # pods of the node as they run, ready
+    # pods of the node as they run, ready. With kubelet_restart false the
+    # certificate of kubelet is only warned about
     checks: true
     # on the nodes bootstrapped with the haproxy VIP the reconcile loop keeps
     # its config and static pod in sync with the control plane endpoints.
@@ -573,12 +586,24 @@ anchor:
     kubelet_settle_delay: 30
 
 phase_runner:
+  # the archive in the script: tar or tgz
   compress_fs: tar
+  # who builds the scripts of all the nodes:
+  # none - nobody, a release in the cluster itself doesn't need them,
+  # helm - the release has them. For helm template and kustomize.
+  #   Helm keeps a copy of the release in a Secret, 1 MiB at most: with
+  #   per-node files it isn't enough for 5 nodes,
+  # manager - the child lifecycle manager on a parent cluster builds the same
+  #   Secrets, the release has them empty. For many nodes, e.g. as the source
+  #   of cloud-init. The change back to helm needs helm upgrade
+  #   --force-conflicts
+  built_by: none
   # it's more convenient to debug if it is true
   string_data: false
-  # set it to render the script of one node for helm template: the result is
-  # always the one Secret <fullname>-phase-runner and no other manifests, with
-  # per-node files or without them, so the script is easy to extract
+  # set it to render the script of one node for helm template, whatever
+  # built_by is: the result is always the one Secret <fullname>-phase-runner
+  # and no other manifests, with per-node files or without them, so the script
+  # is easy to extract
   # nodename: <some node>
   # the profile the phase-runner script runs, one of phase_runner.profiles
   profile: bootstrap
@@ -618,11 +643,12 @@ phase_runner:
       # kubeadm with the given arguments (default: init), then the kubelet
       # configuration of the chart again
       - kubeadm_run
-      # records the kubelet, kubeadm and apiserver files the node runs with, so
-      # the first pass of the reconcile doesn't apply them again
-      - kubelet_mark_applied
+      # records the kubeadm, apiserver and kubelet files the node runs with, so
+      # the first pass of the reconcile doesn't apply them again. The kubelet
+      # ones are the last: the reconcile of the node waits for them
       - kubeadm_mark_applied
       - kubeapiserver_mark_applied
+      - kubelet_mark_applied
       # the node checks
       - check_run
       # etcdutl and etcdctl of binaries.etcd on the node (etcd_restore installs
@@ -691,9 +717,10 @@ images:
     # static pods only:
     haproxy: docker.io/library/haproxy:3.4.7
     kube_vip: ghcr.io/kube-vip/kube-vip:v1.3.2
-    # the secrets builder (manifests.deployment_secrets_builder): Python 3,
-    # its standard library only; multi-arch
-    secrets_builder: docker.io/library/python:3.14.9-slim-trixie
+    # the child lifecycle manager
+    # (manifests.deployment_child_lifecycle_manager): Python 3, its standard
+    # library only, and openssl 3.4 or newer; multi-arch
+    child_lifecycle_manager: docker.io/library/python:3.14.9-slim-trixie
   pull_policy: "IfNotPresent"
 
 # manifests gates
@@ -704,7 +731,7 @@ manifests:
   secret_daemonset_fs_ctrl: true
   secret_daemonset_fs_all_pernode: true
   secret_daemonset_fs_ctrl_pernode: true
-  secret_phase_runner: false
+  secret_phase_runner: true
   # the gen-pki.sh tool as the Secret <fullname>-tools
   secret_tools: false
   daemonset_masters: true
@@ -714,21 +741,38 @@ manifests:
   etcd_service: false
   rbac_anchor: true
   # the job of the CA rotation without downtime on a change of the CAs in the
-  # values, the reconcile waits for it whatever anchor.reconcile.ca_guard is
+  # values, the reconcile waits for it whatever anchor.reconcile.ca_guard is.
+  # The child lifecycle manager runs it in the child in two parts and changes
+  # its own access between them
   job_cert_rotation: false
   # the CronJob renewing the certificates kubeadm generates, see
   # certs.renewal_cronjob
   cronjob_cert_renewal: true
 
-  # for the release on a parent cluster (configmap_bin above has the script of
-  # the secrets builder)
+  # for the release on a parent cluster, one of the two:
+  # 1. it manages the child: deployment_child_lifecycle_manager,
+  #    secret_kubeconfig, rbac_child_lifecycle_manager and secret_ca_tls are
+  #    true,
+  # 2. it only keeps the kubeconfig of the child: the same and
+  #    secret_child_manifests is false.
+  # Both need certs.ca. Only one release may manage the child: the manager
+  # applies nothing and isn't ready while a Helm release in the child itself
+  # has the anchors
 
-  # the secrets builder: the kubeconfig of the cluster into <fullname>-kubeconfig
-  # (key value) with an admin client certificate it issues with the CA
-  # <fullname>-ca (see admin_credentials), needs cluster_config.kubernetesVersion
-  deployment_secrets_builder: false
+  # the child lifecycle manager: the kubeconfig of the cluster into
+  # <fullname>-kubeconfig (key value) with an admin client certificate it issues with the CA
+  # <fullname>-ca (see admin_credentials).
+  # With it the anchors, their files and jobs enabled above aren't in the
+  # release: the manager applies them to the child from the Secret
+  # <fullname>-child-manifests. It is ready once the anchors of the child are,
+  # or if the child doesn't exist yet
+  deployment_child_lifecycle_manager: false
+  # what the manager applies to the child. false: only the kubeconfig, e.g. to
+  # pivot: a release in the child itself has the anchors, the parent may go then.
+  # The manager doesn't touch the child, what it applied before stays there
+  secret_child_manifests: true
   secret_kubeconfig: false
-  rbac_secrets_builder: false
+  rbac_child_lifecycle_manager: false
   secret_ca_tls: false
 
 bundle:
@@ -770,7 +814,8 @@ deprecated:
   # to the kubeadm ones, the files of Airship removed at the end of the pass.
   # Deprecated: the previous release did it always (without this gate), so
   # the clusters upgraded through it are migrated already; true only for one
-  # coming from Airship directly. To be removed with its code
+  # coming from Airship directly: without it the reconcile waits for the
+  # bootstrap to end on a node without annotations. To be removed with its code
   airship_migration:
     enabled: false
     files_to_delete:
@@ -785,12 +830,13 @@ deprecated:
       - /etc/kubernetes/kubeconfig
       - /etc/kubernetes/pki/cluster-ca.pem
       - /opt/kubernetes/bin/kubelet
-  # a new worker joined by the join script of Airship: the reconcile waits
-  # until the script removes /etc/kubernetes/admin and kubectl on exit. Never
-  # ends with leave_kubectl=true of the script. Deprecated: to be removed with
-  # the join of Airship
+  # true where the join script of Airship adds the workers: the reconcile of a
+  # worker waits until the script removes /etc/kubernetes/admin and kubectl on
+  # exit, never ends with leave_kubectl=true of the script. Otherwise it waits
+  # for the end of the bootstrap script of the chart, as on the control plane
+  # nodes. Deprecated: to be removed with the join of Airship
   wait_airship_join:
-    enabled: true
+    enabled: false
   # the preStop hook of the anchor pods of the previous release
   # (/tmp/bin/pre_stop of the bin ConfigMap): they stop their reconcile pass
   # with it when the upgrade replaces them. Deprecated: false once the

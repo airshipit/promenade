@@ -278,9 +278,7 @@ certs_ca_guard() {
   echo "certs_ca_guard: the keys of the node match the values"
 }
 
-#!define: certs_served_check
-#!needs: check_attempts, check_result, static_pod_flag
-
+#!define: _certs_served_rc
 # 0 if the server $1 (host:port) serves the certificate file $2
 _certs_served_rc() {
   local served file
@@ -291,21 +289,18 @@ _certs_served_rc() {
   [ -n "${served}" ] && [ "${served}" = "${file}" ]
 }
 
-# checks that the apiserver, etcd and kubelet of the node serve the
-# certificates of their files, which means they reloaded them after the sync.
-# The endpoints and the files come from the static pod manifests and the
-# kubelet configuration
+#!define: certs_served_check
+#!needs: _certs_served_rc, check_attempts, check_result, static_pod_flag
+# checks that the apiserver and etcd of the node serve the certificates of
+# their files, which means they reloaded them after the sync. The endpoints and
+# the files come from the static pod manifests
 certs_served_check() {
   local apiserver=/etc/kubernetes/manifests/kube-apiserver.yaml
   local etcd=/etc/kubernetes/manifests/etcd.yaml
-  local kubelet="${ROOTFS}/var/lib/kubelet/config.yaml"
-  local etcd_url kubelet_port kubelet_crt endpoint file
+  local etcd_url endpoint file
   # the first client url of etcd, kubeadm puts 127.0.0.1 first
   etcd_url=$(static_pod_flag "${etcd}" listen-client-urls)
   etcd_url="${etcd_url%%,*}"
-  # 10250 is the default port of kubelet
-  kubelet_port=$(sed -n 's/^port: *//p' "${kubelet}")
-  kubelet_crt=$(sed -n 's/^tlsCertFile: *//p' "${kubelet}" | tr -d '"')
   while read -r endpoint file; do
     # the node doesn't run the component or it has no certificate file
     [ -n "${file}" ] || continue
@@ -317,9 +312,48 @@ certs_served_check() {
   done << EOF_CERTS_CHECK
 127.0.0.1:$(static_pod_flag "${apiserver}" secure-port) $(static_pod_flag "${apiserver}" tls-cert-file)
 ${etcd_url#*://} $(static_pod_flag "${etcd}" cert-file)
-127.0.0.1:${kubelet_port:-10250} ${kubelet_crt}
 EOF_CERTS_CHECK
   return 0
+}
+
+#!define: _certs_kubelet_endpoint
+# prints the endpoint of kubelet and its certificate file if it has one, from
+# the kubelet configuration
+_certs_kubelet_endpoint() {
+  local config="${ROOTFS}/var/lib/kubelet/config.yaml" port crt
+  # 10250 is the default port of kubelet
+  port=$(sed -n 's/^port: *//p' "${config}")
+  crt=$(sed -n 's/^tlsCertFile: *//p' "${config}" | tr -d '"')
+  [ -z "${crt}" ] || echo "127.0.0.1:${port:-10250} ${crt}"
+}
+
+#!define: certs_kubelet_served_check
+#!needs: _certs_kubelet_endpoint, _certs_served_rc, check_attempts, check_result
+# checks that kubelet serves the certificate of its file
+certs_kubelet_served_check() {
+  local endpoint file
+  read -r endpoint file <<< "$(_certs_kubelet_endpoint)"
+  [ -n "${file}" ] || return 0
+  if check_attempts _certs_served_rc "${endpoint}" "${file}"; then
+    check_result OK certs "${endpoint} serves ${file}"
+  else
+    check_result FAIL certs "${endpoint} doesn't serve ${file}"
+  fi
+}
+
+#!define: certs_kubelet_served_warn
+#!needs: _certs_kubelet_endpoint, _certs_served_rc, check_result
+# warns if kubelet doesn't serve the certificate of its file, for the
+# reconcile that doesn't restart kubelet
+certs_kubelet_served_warn() {
+  local endpoint file
+  read -r endpoint file <<< "$(_certs_kubelet_endpoint)"
+  [ -n "${file}" ] || return 0
+  if _certs_served_rc "${endpoint}" "${file}"; then
+    check_result OK certs "${endpoint} serves ${file}"
+  else
+    check_result WARN certs "${endpoint} doesn't serve ${file}, restart kubelet: anchor.reconcile.kubelet_restart is false"
+  fi
 }
 
 #!define: certs_expiry_check
