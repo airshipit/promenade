@@ -184,16 +184,19 @@
       node, kubeadm join of the rest at once. Every node runs haproxy (VIP)
       for the control plane endpoint. Then Calico and the chart itself are
       deployed from a generated kustomize catalog, smoke tests. Then the
-      abrupt rotation of the CAs over ssh (rebootstrap): new CAs on all the
-      nodes, kubeadm generates the rest again, the workers go through the TLS
-      bootstrap of kubelet again. Then once more with the apiservers stopped
-      (the API is down as with an expired CA), and a worker held out of day 0
-      joins with the new CA. Then a configuration change and an upgrade
-      to the next Kubernetes minor version are applied by the anchor with the
-      new CAs. Smoke tests after each step. Before the rotations a fault
-      injection (not a user scenario): the etcd member of a control plane node
-      is removed, its anchor joins it again. The restore of a lost control
-      plane is in airship-promenade-kubeadm-nopivot-kubevip-5nodes.
+      renewal of the certificates, the API requested meanwhile. Then a fault injection (not a user scenario): the
+      etcd member of a control plane node is removed, its anchor joins it
+      again. Then the abrupt rotation of the CAs over ssh (rebootstrap): new
+      CAs on all the nodes, kubeadm generates the rest again, the workers go
+      through the TLS bootstrap of kubelet again. Then once more with the
+      apiservers stopped (the API is down as with an expired CA), and a
+      worker held out of day 0 joins with the new CA. Then one change of the
+      values brings new CAs, a configuration change and an upgrade to the next
+      Kubernetes minor version: the job of the chart rotates the CAs without
+      downtime, the API requested meanwhile, then the anchor applies the rest.
+      Smoke tests after each step. The
+      restore of a lost control plane is in
+      airship-promenade-kubeadm-nopivot-kubevip-5nodes.
     voting: true
     timeout: 7200
     nodeset: airship-promenade-5nodes-noble
@@ -246,7 +249,8 @@
       (overrides/reference/orchestration-ssh-full.yaml, gen-pki-full.sh):
       kubeadm doesn't generate certificates, the workers don't run kubeadm.
       The same steps but the fault injection, the rotations put a new full
-      PKI. The configuration of the addons of the values (a kubeadm patch of
+      PKI. The rotation without downtime, the configuration change and the
+      upgrade go one by one. The configuration of the addons of the values (a kubeadm patch of
       CoreDNS, the KubeProxyConfiguration) is checked after day 0 and after
       the upgrade.
       containerd and Cilium, the Kubernetes binaries of the chart defaults.

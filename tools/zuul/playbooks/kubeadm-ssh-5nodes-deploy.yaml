@@ -24,24 +24,31 @@
 #      kubeadm generates the rest) by gen-pki.sh of the chart
 #   3. the CNI and the chart itself are deployed from a generated kustomize
 #      catalog: the anchor daemonsets take over the nodes, smoke tests
-#   4. FAULT INJECTION, not a user scenario nor a step of the lifecycle: the
+#   4. full: the rotation of the CAs without downtime: the chart in the
+#      cluster gets new CAs (manifests.job_cert_rotation), its job rotates them
+#      over the nodes while the API is requested through the control plane
+#      endpoint. ca: in step 9. Then the certificates are renewed the same way,
+#      smoke tests
+#   5. FAULT INJECTION, not a user scenario nor a step of the lifecycle: the
 #      etcd member of a control plane node removed, its anchor joins it again,
-#      smoke tests. The most fragile step first, the steps after it run on the
-#      recovered cluster
-#   5. kube_vip: the static pod of the VIP leader taken away, another control
+#      smoke tests. The most fragile steps first, the steps after them run on
+#      the recovered cluster
+#   6. kube_vip: the static pod of the VIP leader taken away, another control
 #      plane node takes the VIP, smoke tests
-#   6. the control plane lost (the CA orchestration only): all the control
+#   7. the control plane lost (the CA orchestration only): all the control
 #      plane nodes reset after an etcd snapshot, ssh-bootstrap.sh --restore of
 #      the chart bootstraps them again with the etcd of the snapshot, the
 #      workers reconnect, smoke tests
-#   7. abrupt rotation of the CAs: the ssh-rebootstrap.sh tool of the chart
+#   8. abrupt rotation of the CAs: the ssh-rebootstrap.sh tool of the chart
 #      puts new CAs on all the nodes (kubeadm generates the rest again, the
 #      workers go through the TLS bootstrap of kubelet again), the chart in the
 #      cluster gets them, smoke tests. Then once more with the apiservers
 #      stopped (the API is down), then the nodes held out of day 0
 #      (join_after_rotation) join with the new CA, smoke tests
-#   8. day 2 with the new CAs: a reconfiguration and an upgrade to the next
-#      Kubernetes minor version by the anchors, smoke tests after each of them
+#   9. day 2: a reconfiguration and an upgrade to the next Kubernetes minor
+#      version by the anchors. full: one after another, smoke tests after each
+#      of them. ca: in one change of the values with the rotation of the CAs
+#      without downtime, the anchors wait for it, smoke tests
 ---
 - hosts: primary
   any_errors_fatal: true
@@ -139,6 +146,25 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
+    - name: Rotate the CAs without downtime (the API requested meanwhile), test the cluster
+      when: (kubeadm_orchestration | default('ca')) == 'full'
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/057-ca-rotation.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
+    - name: Renew the certificates without downtime (the API requested meanwhile), test the cluster
+      shell: |
+        set -xe;
+        ./tools/deployment/kubeadm-ssh/058-cert-renewal.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
     - name: Fault injection (not a user scenario), the etcd member of a control plane node removed, the anchor joins it again, test the cluster
       when: (kubeadm_orchestration | default('ca')) == 'ca' and (kubeadm_vip | default('haproxy')) == 'haproxy'
       shell: |
@@ -181,7 +207,18 @@
         chdir: "{{ zuul.project.src_dir }}"
         executable: /bin/bash
 
+    - name: Rotate the CAs without downtime, reconfigure and upgrade the cluster (day 2) in one change, test it
+      when: (kubeadm_orchestration | default('ca')) == 'ca'
+      shell: |
+        set -xe;
+        DAY2=true ./tools/deployment/kubeadm-ssh/057-ca-rotation.sh
+        ./tools/deployment/kubeadm/050-smoke-test.sh
+      args:
+        chdir: "{{ zuul.project.src_dir }}"
+        executable: /bin/bash
+
     - name: Reconfigure and upgrade the cluster (day 2), test it
+      when: (kubeadm_orchestration | default('ca')) == 'full'
       shell: |
         set -xe;
         ./tools/deployment/kubeadm/060-day2-reconfigure.sh

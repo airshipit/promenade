@@ -169,14 +169,30 @@ binaries:
 #    certain phases like maintaining manifests
 # NOTE: at the moment we don't support external etcd
 certs:
-  # the pods certs_refresh_clients restarts in this order in all the namespaces
-  # after an abrupt CA rotation. The defaults are the ones of kubeadm and of the
+  # the pods restarted in this order in all the namespaces after a CA
+  # rotation: all at once after the abrupt one, one by one by the job of the
+  # rotation without downtime. The defaults are the ones of kubeadm and of the
   # chart, add the others, e.g. the CNI and the operators
-  refresh_clients_selectors:
+  sa_refresh_selectors:
     - k8s-app=kube-dns
     - k8s-app=kube-proxy
     - component=kubernetes-kubeadm-anchor
     - component=kubernetes-kubeadm-workers-anchor
+  # the CA rotation without downtime (manifests.job_cert_rotation)
+  rotation:
+    # a new service account key leaves the pods with tokens of the old one.
+    # true restarts the pods of sa_refresh_selectors one by one, the others
+    # wait for kubelet to renew their tokens; false waits an hour for kubelet
+    # to renew them all
+    force_sa_refresh: true
+  # the renewal of the certificates kubeadm generates (with the CAs only in the
+  # values, manifests.cronjob_cert_renewal): the CronJob runs kubeadm certs
+  # renew on the control plane nodes one by one, on those where one of them
+  # expires in less than days; a failure puts the certificates of the node
+  # back. The certificates of the values are renewed by new ones in them
+  renewal_cronjob:
+    days: 60
+    schedule: "0 3 * * *"
   # the permissions of the files of the module, see fs.permissions
   permissions:
     # /etc/kubernetes/pki/*
@@ -520,9 +536,11 @@ anchor:
     # the directory of the files of the reconcile, such as its script, service
     # account and state, mounted in the pod only
     host_dir: /var/lib/kubeadm-reconcile
-    # fails the pass if the values deliver other CA or service account keys
-    # than the ones of the node, because the reconcile isn't designed to change
-    # the CAs. false is the way out of a wrong guard
+    # the values deliver other CA or service account keys than the ones of the
+    # node, the reconcile doesn't change them: true fails the pass, the
+    # rebootstrap changes them; false turns the guard off, the way out of a
+    # wrong one. With the rotation job (manifests.job_cert_rotation) the
+    # reconcile always waits while the job changes them without downtime
     ca_guard: true
     # the anchor becomes ready only after the node checks pass. They check that
     # the VIP follows the apiservers, that the apiserver, etcd and kubelet
@@ -631,6 +649,7 @@ phase_runner:
       - certs_sync
       - kubeconfig_sync
       - kubelet_sync_rc
+      - kubeadm_sync
       # with the CAs only in the values: regenerates what kubeadm generated
       # from the old CAs, on the workers by the TLS bootstrap of kubelet
       # (KUBEADM_TOKEN). Run it once the control plane runs with the new CAs
@@ -653,9 +672,9 @@ phase_runner:
       # apiserver create extension-apiserver-authentication again
       - +kubeadm_cluster_info
       # on a control plane node: restarts the pods of
-      # certs.refresh_clients_selectors once kube-root-ca.crt of all the
+      # certs.sa_refresh_selectors once kube-root-ca.crt of all the
       # namespaces has the new CA
-      - +certs_refresh_clients
+      - +certs_refresh_sa_in_selected_pods
   # seconds the rebootstrap script waits for the reconcile passes going on on
   # the node (the worst case of the timeouts of a pass and a margin)
   rebootstrap_reconcile_timeout: 2400
@@ -694,6 +713,12 @@ manifests:
   helm_test: true
   etcd_service: false
   rbac_anchor: true
+  # the job of the CA rotation without downtime on a change of the CAs in the
+  # values, the reconcile waits for it whatever anchor.reconcile.ca_guard is
+  job_cert_rotation: false
+  # the CronJob renewing the certificates kubeadm generates, see
+  # certs.renewal_cronjob
+  cronjob_cert_renewal: true
 
   # for the release on a parent cluster (configmap_bin above has the script of
   # the secrets builder)

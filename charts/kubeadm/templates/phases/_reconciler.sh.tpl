@@ -16,7 +16,19 @@ reconcile_preconditions() {
   [ "${NODE_ROLE}" == "master" ] || wait_airship_join #!needs: wait_airship_join
 {{- end }}
 
-{{- if $envAll.Values.anchor.reconcile.ca_guard }}
+{{- if $envAll.Values.manifests.job_cert_rotation }}
+  # waits until the rotation or the rebootstrap puts the CAs and the service
+  # account keys of the values on the node. The wait-rebootstrap file lets
+  # their reconcile_guard lock the node meanwhile. It fails when the anchor
+  # stops: the anchor of the new values can't start until this one ends
+  #!needs: RECONCILE_DIR, certs_ca_guard
+  until certs_ca_guard; do
+    [ ! -e "${RECONCILE_DIR}/stop" ] || return 1
+    touch "${RECONCILE_DIR}/wait-rebootstrap"
+    sleep 30
+    reconcile_wait_rebootstrap
+  done
+{{- else if $envAll.Values.anchor.reconcile.ca_guard }}
   # don't go further if the new CA is different, because the reconcile isn't
   # designed to change the CAs
   certs_ca_guard #!needs: certs_ca_guard
@@ -194,7 +206,6 @@ reconcile_watch() {
 #!needs: kubeadm_mark_applied
 #!needs: kubeadm_sync
 #!needs: kubeapiserver_mark_applied
-#!needs: kubeapiserver_restart
 #!needs: kubeapiserver_restart_required_rc
 #!needs: kubeapiserver_wait_ready
 #!needs: kubeconfig_sync
@@ -210,6 +221,7 @@ reconcile_watch() {
 #!needs: reconcile_sync_binaries
 #!needs: reconcile_upload_cluster_config
 #!needs: reconcile_watch
+#!needs: static_pods_stop
 #!needs: wait_apiservers_upgraded
 # applies the chart to the node, upgrading Kubernetes on it when the version
 # changes and repairing its control plane, then waits for the next change and
@@ -270,7 +282,8 @@ reconcile() {
   # yet. The node keeps what is applied: a pass that dies before the restart
   # leaves it to the next
   if kubeapiserver_restart_required_rc "${node_info}"; then
-    kubeapiserver_restart
+    static_pods_stop --no-stopp kube-apiserver
+    kubeapiserver_wait_ready
     kubeapiserver_mark_applied
     changed=true
   fi

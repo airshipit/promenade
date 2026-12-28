@@ -8,6 +8,15 @@ FAILURES=0
 # the node scripts run without the kubeconfig of the shell running the tests
 unset KUBECONFIG
 
+# the mocks log their calls to ${ROOTFS}/mock_calls.log. These files of
+# ${ROOTFS} steer them:
+#   mock-kubeadm-fail, the start of the kubeadm arguments to fail on;
+#   mock-admin.conf, the admin.conf kubeadm writes;
+#   mock-pods, the pods kubectl lists by a selector;
+#   mock-job.yaml and mock-job-status, the job kubectl creates and its status;
+#   mock-state, the state ConfigMap of the rotation, mock-state-deleted once
+#   deleted;
+#   mock-created, the creation time of the containers crictl reports.
 _rootfs_mock() {
   local test_bin="${ROOTFS}/bin"
   mkdir -p "${test_bin}"
@@ -34,6 +43,13 @@ EOF
   cat << 'EOF' > "${test_bin}/kubeadm"
 #!/usr/bin/env bash
 echo "[MOCK kubeadm] kubeadm $@" >> "${ROOTFS}/mock_calls.log"
+# a test makes kubeadm fail: mock-kubeadm-fail holds the start of the
+# arguments to fail on, e.g. "certs renew admin.conf". Before it fails, it
+# changes apiserver.crt, as a renewal done halfway would
+if [ -f "${ROOTFS}/mock-kubeadm-fail" ] && [[ "$*" == "$(cat "${ROOTFS}/mock-kubeadm-fail")"* ]]; then
+  echo "renewed halfway" >> "${ROOTFS}/etc/kubernetes/pki/apiserver.crt"
+  exit 1
+fi
 # init phase etcd local --dry-run: the etcd manifest kubeadm gives the node
 if [[ " $* " == *" phase etcd local "*" --dry-run "* ]]; then
   cat << EOF_ETCD > "${KUBEADM_INIT_DRYRUN_DIR}/etcd.yaml"
@@ -45,6 +61,14 @@ spec:
     - --initial-advertise-peer-urls=https://${NODE_IP}:2380
     - --name=${NODE_NAME}
 EOF_ETCD
+fi
+# the CA file kubeadm generates the certificates with
+if [ "$1 $2 $3 $4" = "init phase certs all" ]; then
+  cp "${ROOTFS}/etc/kubernetes/pki/ca.crt" "${ROOTFS}/kubeadm-ca.crt" 2> /dev/null
+fi
+# the kubeconfig kubeadm writes, if the test has one
+if [ "$1 $2 $3 $4" = "init phase kubeconfig admin" ] && [ -f "${ROOTFS}/mock-admin.conf" ]; then
+  cp "${ROOTFS}/mock-admin.conf" "${ROOTFS}/etc/kubernetes/admin.conf"
 fi
 # the configuration kubeadm got
 while [ $# -gt 0 ]; do
@@ -71,6 +95,41 @@ echo "[MOCK kubectl] ${KUBECONFIG:+KUBECONFIG=${KUBECONFIG} }kubectl $@" >> "${R
 case "$*" in
   *" get namespaces -o name") echo "namespace/kube-system" ;;
   *" get configmap kube-root-ca.crt "*) cat "${ROOTFS}/etc/kubernetes/pki/ca.crt" ;;
+  # the pods of the selectors: namespace|owner kind|owner name|pod
+  *" get pods --all-namespaces "*) cat "${ROOTFS}/mock-pods" 2> /dev/null ;;
+  *" get replicaset "*) echo "Deployment/coredns" ;;
+  # the jobs certs_rotation_node_run creates: their manifest, their status
+  "create -n "*" -f - -o name")
+    cat > "${ROOTFS}/mock-job.yaml"
+    echo "job.batch/kubeadm-service-cert-rotation-x"
+    ;;
+  "get -n "*" job.batch/kubeadm-service-cert-rotation-x -o jsonpath="*) cat "${ROOTFS}/mock-job-status" ;;
+  # the state of the rotation: the files of mock-state
+  "get configmap -n "*" kubeadm-service-cert-rotation") [ -d "${ROOTFS}/mock-state" ] || exit 1 ;;
+  "get configmap -n "*" kubeadm-service-cert-rotation -o jsonpath={.data."*)
+    field="${!#}"
+    field="${field##*.data.}"
+    cat "${ROOTFS}/mock-state/${field%\}}"
+    ;;
+  "create configmap -n "*" kubeadm-service-cert-rotation "*)
+    mkdir -p "${ROOTFS}/mock-state"
+    for arg in "$@"; do
+      case "${arg}" in
+        --from-literal=*)
+          arg="${arg#--from-literal=}"
+          printf '%s' "${arg#*=}" > "${ROOTFS}/mock-state/${arg%%=*}"
+          ;;
+      esac
+    done
+    ;;
+  "patch configmap -n "*" kubeadm-service-cert-rotation "*) echo "${!#}" | tr -dc 0-9 > "${ROOTFS}/mock-state/done" ;;
+  "delete configmap -n "*" kubeadm-service-cert-rotation")
+    rm -rf "${ROOTFS}/mock-state-deleted"
+    mv "${ROOTFS}/mock-state" "${ROOTFS}/mock-state-deleted"
+    ;;
+  # a control plane node and a worker
+  "get nodes -l "*",!"*) echo node/node-1 ;;
+  "get nodes -l "*) echo node/node-0 ;;
 esac
 exit 0
 EOF
@@ -82,12 +141,18 @@ echo "[MOCK curl] curl $@" >> "${ROOTFS}/mock_calls.log"
 exit 0
 EOF
 
-  # crictl: the static pods of the control plane, one per component
+  # crictl: the static pods of the control plane, one per component; their
+  # containers created at mock-created (nanoseconds), 0 by default
   cat << 'EOF' > "${test_bin}/crictl"
 #!/usr/bin/env bash
 echo "[MOCK crictl] crictl $@" >> "${ROOTFS}/mock_calls.log"
 last="${!#}"
 [ "$1" = "pods" ] && echo "pod-${last#component=}"
+if [ "$1" = "ps" ] && [ "${last}" = yaml ]; then
+  echo "  createdAt: \"$(cat "${ROOTFS}/mock-created" 2> /dev/null || echo 0)\""
+elif [ "$1" = "ps" ]; then
+  echo "ctr-${last}"
+fi
 exit 0
 EOF
 
@@ -162,6 +227,28 @@ assert_logged() {
     echo "  ❌ [FAIL] Missing execution: ${msg} (pattern: '${pattern}')" >&2
     FAILURES=$((FAILURES + 1))
     return 1
+  fi
+}
+
+assert_not_logged() {
+  local pattern="$1" msg="$2"
+  if grep -E -q "${pattern}" "${ROOTFS}/mock_calls.log" 2>/dev/null; then
+    echo "  ❌ [FAIL] Unexpected execution: ${msg} (pattern: '${pattern}')" >&2
+    FAILURES=$((FAILURES + 1))
+    return 1
+  fi
+  echo "  ✅ [OK] ${msg}"
+}
+
+# assert_passes <group> <message> <command>...
+assert_passes() {
+  local msg="$1: $2"
+  shift 2
+  if "$@"; then
+    echo "  ✅ [OK] ${msg}"
+  else
+    echo "  ❌ [FAIL] ${msg}" >&2
+    FAILURES=$((FAILURES + 1))
   fi
 }
 
@@ -651,19 +738,30 @@ assert_tgz_is_valid "${ROOTFS}/tmp/fs.tgz"
 
 rootfs_clean
 
-# certs_expiry_check: a certificate file and the client certificate of a
-# kubeconfig that expire in 10 days are reported with the default threshold
-# (30 days), 0 turns the check off
+# certs_expiry_check: a certificate file, the client certificates of kubelet
+# and of a kubeconfig that expire in 10 days are reported with the default
+# threshold (30 days), the serving certificate of kubelet isn't, 0 turns the
+# check off
 rootfs_new
-mkdir -p "${ROOTFS}/etc/kubernetes/pki"
+mkdir -p "${ROOTFS}/etc/kubernetes/pki" "${ROOTFS}/var/lib/kubelet/pki"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj /CN=expiry -days 10 \
   -out "${ROOTFS}/etc/kubernetes/pki/ca.crt" 2> /dev/null
 echo "    client-certificate-data: $(base64 < "${ROOTFS}/etc/kubernetes/pki/ca.crt" | tr -d '\n')" > "${ROOTFS}/etc/kubernetes/admin.conf"
+cp "${ROOTFS}/etc/kubernetes/pki/ca.crt" "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-2026.pem"
+ln -s kubelet-client-2026.pem "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-current.pem"
+cp "${ROOTFS}/etc/kubernetes/pki/ca.crt" "${ROOTFS}/var/lib/kubelet/pki/kubelet.crt"
 expiry_profile=(-f ${ovrds}/uc0.yaml --set-json 'phase_runner.profiles.expiry=["certs_expiry_check"]' --set phase_runner.profile=expiry)
 run_phase_runner "" "${expiry_profile[@]}"
 expiry_line='not_after=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z days_left=(9|10)$'
 assert_content_matches "${ROOTFS}/tmp/script.log" "^check WARN cert-expiry file=/etc/kubernetes/pki/ca.crt ${expiry_line}" "expiry: a certificate file"
 assert_content_matches "${ROOTFS}/tmp/script.log" "^check WARN cert-expiry file=/etc/kubernetes/admin.conf ${expiry_line}" "expiry: a client certificate of a kubeconfig"
+assert_content_matches "${ROOTFS}/tmp/script.log" "^check WARN cert-expiry file=/var/lib/kubelet/pki/kubelet-client-current.pem ${expiry_line}" "expiry: the client certificate of kubelet"
+if grep -q "file=/var/lib/kubelet/pki/kubelet.crt" "${ROOTFS}/tmp/script.log"; then
+  echo "  ❌ [FAIL] expiry: the serving certificate of kubelet is reported" >&2
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  ✅ [OK] expiry: the serving certificate of kubelet isn't reported"
+fi
 run_phase_runner "" "${expiry_profile[@]}" --set checks.certs_expiry_days=0
 assert_content_matches "${ROOTFS}/tmp/script.log" '^check SKIP cert-expiry ' "expiry: turned off"
 rootfs_clean
@@ -760,16 +858,7 @@ assert_before "sysctl"             "kubeadm init" "Sysctl applied BEFORE kubeadm
 assert_before "systemctl.*kubelet" "kubeadm init" "Kubelet pre-started BEFORE kubeadm init"
 
 echo "[rebootstrap] the certificates of the values again on the bootstrapped node"
-rebootstrap_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] rebootstrap: ${msg}"
-  else
-    echo "  ❌ [FAIL] rebootstrap: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+rebootstrap_check() { assert_passes rebootstrap "$@"; }
 # the rebootstrap of the node with the rotated certificates in the values
 rebootstrap_run() {
   run_phase_runner "nodename0" "${uc0_full_1node[@]}" -f ${ovrds}/pki-rotated.yaml \
@@ -856,7 +945,7 @@ ca_backups="${ROOTFS}/var/lib/kubeadm-backup"
 : > "${ROOTFS}/mock_calls.log"
 # the phases of the orchestration on a control plane node
 rebootstrap_check "the CAs only: the phases of a control plane node pass" ca_rebootstrap_run \
-  --run -- reconcile_guard -- backup -- certs_sync -- kubeconfig_sync -- kubelet_sync_rc -- certs_generate_with_kubeadm -- kubelet_stop -- static_pods_stop -- cri_restart -- kubelet_start -- kubelet_mark_applied
+  --run -- reconcile_guard -- backup -- certs_sync -- kubeconfig_sync -- kubelet_sync_rc -- kubeadm_sync -- certs_generate_with_kubeadm -- kubelet_stop -- static_pods_stop -- cri_restart -- kubelet_start -- kubelet_mark_applied -- kubeapiserver_mark_applied
 ca_backup="${ca_backups}/$(ls -1 "${ca_backups}" | tail -n 1)"
 rebootstrap_check "the CAs only, backup: the certificates kubeadm generated" \
   grep -qx "old" "${ca_backup}/etc/kubernetes/pki/apiserver.crt"
@@ -941,28 +1030,38 @@ assert_logged "kubectl --kubeconfig ${ROOTFS}/etc/kubernetes/admin.conf apply --
 assert_logged "kubectl --kubeconfig ${ROOTFS}/etc/kubernetes/admin.conf -n kube-system delete configmap extension-apiserver-authentication" \
   "rebootstrap: the apiserver creates extension-apiserver-authentication again"
 : > "${ROOTFS}/mock_calls.log"
-rebootstrap_check "certs_refresh_clients passes" ca_rebootstrap_run --run -- certs_refresh_clients
+rebootstrap_check "certs_refresh_sa_in_selected_pods passes" ca_rebootstrap_run --run -- certs_refresh_sa_in_selected_pods
 assert_logged "kubectl --kubeconfig ${ROOTFS}/etc/kubernetes/admin.conf delete pods --all-namespaces -l k8s-app=kube-dns --grace-period=0 --force" \
   "rebootstrap: the pods of the selectors are deleted"
 assert_before "pods --all-namespaces -l k8s-app=kube-dns" "pods --all-namespaces -l component=kubernetes-kubeadm-anchor" \
   "rebootstrap: the pods in the order of the selectors"
 assert_before "kube-system get configmap kube-root-ca.crt" "delete pods" \
   "rebootstrap: the pods are deleted once the new CA is published"
+cat << 'EOF' > "${ROOTFS}/mock-pods"
+kube-system|ReplicaSet|coredns-5d|coredns-5d-a
+kube-system|ReplicaSet|coredns-5d|coredns-5d-b
+kube-system|DaemonSet|kubeadm-service-masters-anchor|kubeadm-service-masters-anchor-a
+kube-system|Node|node-1|kube-apiserver-node-1
+default|||bare
+EOF
+: > "${ROOTFS}/mock_calls.log"
+rebootstrap_check "certs_refresh_sa_in_selected_pods rolling passes" ca_rebootstrap_run --run -- certs_refresh_sa_in_selected_pods rolling
+# the mock lists the same pods for each of the 4 selectors of the values: the
+# owner of the two coredns pods restarts once per selector, not once per pod
+rebootstrap_check "rolling: the owner of two pods is restarted once per selector" \
+  test "$(grep -c 'kube-system rollout restart Deployment/coredns' "${ROOTFS}/mock_calls.log")" = 4
+assert_before "rollout restart Deployment/coredns" "rollout status Deployment/coredns" "rolling: it waits for the rollout"
+assert_logged "kubectl --kubeconfig ${ROOTFS}/etc/kubernetes/admin.conf -n default delete pod bare --wait" \
+  "rolling: the pod without an owner is deleted"
+assert_not_logged "rollout restart (DaemonSet/kubeadm-service-masters-anchor|Node)|delete pods" \
+  "rebootstrap: rolling: neither the anchors nor the static pods are restarted"
+rm "${ROOTFS}/mock-pods"
 
 rootfs_clean
 unset NODE_ROLE
 
 echo "[ca_guard] the keys of the node aren't replaced"
-ca_guard_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] ca_guard: ${msg}"
-  else
-    echo "  ❌ [FAIL] ca_guard: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+ca_guard_check() { assert_passes ca_guard "$@"; }
 rootfs_new
 run_phase_runner "" -f ${ovrds}/uc0.yaml -f ${ovrds}/pki-ca.yaml
 ca_guard_pki="${ROOTFS}/etc/kubernetes/pki"
@@ -975,9 +1074,13 @@ ca_guard_log() {
   grep -q -- "$1" "${ROOTFS}/tmp/ca-guard.log"
 }
 ca_guard_check "the CA is on the node" test -f "${ca_guard_pki}/ca.crt"
+# kubelet.conf kubeadm wrote with the CA certificate before it was renewed
+printf '    certificate-authority-data: b2xk\n' > "${ROOTFS}/etc/kubernetes/kubelet.conf"
 ca_guard_rerun
 ca_guard_check "the same keys: the bootstrap goes on" ca_guard_log "certs_ca_guard: the keys of the node match the values"
 ca_guard_check "the same keys: the certs are synced" ca_guard_log "certs are synced"
+ca_guard_check "the same keys: kubelet.conf has the CA of the values" grep -qx \
+  "    certificate-authority-data: $(base64 < "${ca_guard_pki}/kubelet-client-ca.pem" | tr -d '\n')" "${ROOTFS}/etc/kubernetes/kubelet.conf"
 echo "other-ca-crt" > "${ca_guard_pki}/ca.crt"
 ca_guard_rerun
 ca_guard_check "another CA on the node: reported" \
@@ -985,19 +1088,373 @@ ca_guard_check "another CA on the node: reported" \
 ca_guard_check "another CA on the node: the bootstrap stops" eval '! ca_guard_log "certs are synced"'
 ca_guard_check "another CA on the node: not replaced" grep -qx "other-ca-crt" "${ca_guard_pki}/ca.crt"
 
+# the reconcile doesn't stop on another CA, it waits marked as waiting for the
+# rebootstrap, so that the lock of the rotation or the rebootstrap can be taken
+ca_guard_dir="$(pwd)/${ROOTFS}/reconcile"
+mkdir -p "${ca_guard_dir}"
+echo "ca-crt-placeholder" > "${ca_guard_pki}/ca.crt"
+run_phase_runner "" -f ${ovrds}/uc0.yaml -f ${ovrds}/pki-ca.yaml --set anchor.reconcile.host_dir="${ca_guard_dir}" \
+  --set manifests.job_cert_rotation=true \
+  --set-json 'phase_runner.profiles.wait=["reconcile_preconditions"]' --set phase_runner.profile=wait > /dev/null
+ca_guard_check "the reconcile, the same keys: it goes on" test ! -e "${ca_guard_dir}/wait-rebootstrap"
+echo "other-ca-crt" > "${ca_guard_pki}/ca.crt"
+bash "${ROOTFS}/tmp/script.sh" > "${ROOTFS}/tmp/ca-guard.log" 2>&1 &
+ca_guard_pid=$!
+for _ in $(seq 20); do
+  [ -e "${ca_guard_dir}/wait-rebootstrap" ] && break
+  sleep 0.5
+done
+ca_guard_check "the reconcile, another CA: it waits" kill -0 "${ca_guard_pid}"
+ca_guard_check "the reconcile, another CA: marked as waiting" test -e "${ca_guard_dir}/wait-rebootstrap"
+pkill -P "${ca_guard_pid}" || true
+kill "${ca_guard_pid}" 2> /dev/null || true
+wait "${ca_guard_pid}" 2> /dev/null || true
+touch "${ca_guard_dir}/stop"
+ca_guard_check "the reconcile, another CA, the anchor stops: it ends" eval '! bash "${ROOTFS}/tmp/script.sh" > /dev/null 2>&1'
+rm -f "${ca_guard_dir}/stop"
+
+rootfs_clean
+
+echo "[rotation] the CA rotation without downtime"
+rotation_check() { assert_passes rotation "$@"; }
+# the PEM block of $1: a private key *-key, a public key *-sa, or a certificate
+pem() {
+  local type="CERTIFICATE"
+  case "$1" in
+    *-key) type="PRIVATE KEY" ;;
+    *-sa) type="PUBLIC KEY" ;;
+  esac
+  printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${type}" "$1" "${type}"
+}
+export NODE_ROLE="master"
+export NAMESPACE="kube-system"
+rootfs_new
+rotation_pki="${ROOTFS}/etc/kubernetes/pki"
+rotation_kcm="${ROOTFS}/etc/kubernetes/manifests/kube-controller-manager.yaml"
+mkdir -p "${rotation_pki}/etcd" "${ROOTFS}/etc/kubernetes/admin/pki" "${ROOTFS}/etc/kubernetes/manifests"
+# the files of the node from the old values, a kubeconfig and the signer flags
+# kubeadm writes
+pem old-ca > "${rotation_pki}/ca.crt"
+pem old-ca-key > "${rotation_pki}/ca.key"
+pem old-front_proxy_ca > "${rotation_pki}/front-proxy-ca.crt"
+pem old-sa > "${rotation_pki}/sa.pub"
+pem old-ca > "${ROOTFS}/etc/kubernetes/admin/pki/cluster-ca.pem"
+pem old-ca > "${rotation_pki}/kubelet-client-ca.pem"
+pem old-etcd_ca > "${rotation_pki}/etcd/ca.crt"
+pem old-etcd_ca-key > "${rotation_pki}/etcd/ca.key"
+pem old-etcd_ca_peer > "${rotation_pki}/etcd/ca-peer.crt"
+# the port the wait for the apiserver reads from the manifest
+printf '    - --secure-port=6443\n' > "${ROOTFS}/etc/kubernetes/manifests/kube-apiserver.yaml"
+printf '    certificate-authority-data: b2xk\n' > "${ROOTFS}/etc/kubernetes/admin.conf"
+printf '    - --cluster-signing-cert-file=/etc/kubernetes/pki/ca.crt\n    - --cluster-signing-key-file=/etc/kubernetes/pki/ca.key\n' \
+  > "${rotation_kcm}"
+# the runs differ in their arguments only: the script is rendered once
+rotation_render() {
+  "${HELM:-helm}" template kubeadm "${uc1_ca[@]}" -f ${ovrds}/pki-rotation.yaml -f ${ovrds}/rotation-mocks.yaml \
+    --set-json 'phase_runner.profiles.rotate=["kubeadm_sync","kubelet_sync_rc","certs_rotation_run_step","certs_rotation_node_run","certs_rotation_orchestrate"]' \
+    --set phase_runner.profile=rotate --set manifests.secret_phase_runner=true \
+    --set anchor.reconcile.kubelet_settle_delay=0 "$@" |
+    "${YQ:-yq}" '. | select(.kind == "Secret" and .metadata.name == "kubeadm-service-phase-runner") | .data.script | @base64d' \
+    > "${ROOTFS}/tmp/rotation.sh"
+}
+rotation_render
+rotation_run() {
+  bash "${ROOTFS}/tmp/rotation.sh" --run -- "$@" > "${ROOTFS}/tmp/script.log" 2>&1
+}
+# rotation_is <file> <content>...: the PEM blocks of the file
+rotation_is() {
+  local file="$1" content
+  shift
+  for content in "$@"; do
+    pem "${content}"
+  done | cmp -s - "${file}"
+}
+# rotation_files <step> "<file of pki> <content>..."...: the files after the step
+rotation_files() {
+  local step="$1" line file contents
+  shift
+  for line in "$@"; do
+    read -r file contents <<< "${line}"
+    # shellcheck disable=SC2086 # contents is a list
+    rotation_check "${step}: ${file}: ${contents}" rotation_is "${rotation_pki}/${file}" ${contents}
+  done
+}
+# the component $1 of the control plane was restarted: its container stopped,
+# kubelet starts it again
+rotation_restarted() {
+  grep -q " stop .*ctr-pod-$1\$" "${ROOTFS}/mock_calls.log"
+}
+# the kubeconfig trusts the CAs of the file $1
+rotation_kubeconfigs_ca() {
+  grep -qx "    certificate-authority-data: $(base64 < "$1" | tr -d '\n')" "${ROOTFS}/etc/kubernetes/admin.conf"
+}
+
+rotation_check "no backup with the old CAs: refused" eval \
+  '! rotation_run certs_rotation_run_step 2 && grep -q "no backup of the node with the old CAs" "${ROOTFS}/tmp/script.log"'
+# pass 1 after the lock: the new CAs are trusted, the old ones sign
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 1 passes" rotation_run certs_rotation_run_step lock -- certs_rotation_run_step 1
+rotation_check "pass 1: the lock and the backup" eval 'ls "${ROOTFS}/var/lib/kubeadm-backup"/*/etc/kubernetes/pki/ca.crt > /dev/null'
+rotation_files "pass 1" \
+  "ca.crt old-ca new-ca" \
+  "ca.key old-ca-key" \
+  "front-proxy-ca.crt old-front_proxy_ca new-front_proxy_ca" \
+  "sa.pub old-sa new-sa" \
+  "kubelet-client-ca.pem old-ca new-ca" \
+  "../admin/pki/cluster-ca.pem old-ca new-ca" \
+  "ca-signer.crt old-ca" \
+  "ca-signer.key old-ca-key" \
+  "etcd/ca.crt old-etcd_ca new-etcd_ca" \
+  "etcd/ca-peer.crt old-etcd_ca_peer new-etcd_ca_peer"
+rotation_check "pass 1: the controller-manager signs with the signer files" grep -qx \
+  "    - --cluster-signing-cert-file=/etc/kubernetes/pki/ca-signer.crt" "${rotation_kcm}"
+rotation_check "pass 1: the kubeconfig trusts both CAs" rotation_kubeconfigs_ca "${rotation_pki}/ca.crt"
+rotation_check "pass 1: the apiserver restarts" rotation_restarted kube-apiserver
+rotation_check "pass 1: the scheduler restarts" rotation_restarted kube-scheduler
+assert_before "component=kube-apiserver" "MOCK kubelet_restart_by_job" "rotation: pass 1, the control plane, then kubelet"
+assert_before " stop .*ctr-pod-kube-apiserver$" " stop .*ctr-pod-etcd$" "rotation: pass 1, the apiserver, then etcd"
+rotation_check "pass 1: etcd restarts" rotation_restarted etcd
+assert_before "MOCK kubelet_restart_by_job" "MOCK check_run" "rotation: pass 1, the node is back, then the checks"
+assert_logged "crictl --timeout 100s stop --timeout 70 ctr-pod-kube-apiserver" \
+  "rotation: pass 1, the apiserver has its default --request-timeout to stop"
+# etcd and the apiserver started after their files were written: they aren't
+# restarted
+echo $(( ($(date +%s) + 60) * 1000000000 )) > "${ROOTFS}/mock-created"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 1 again passes" rotation_run certs_rotation_run_step 1
+rotation_check "pass 1 again: etcd isn't restarted" eval '! rotation_restarted etcd'
+rotation_check "pass 1 again: the apiserver isn't restarted" eval '! rotation_restarted kube-apiserver'
+rotation_check "pass 1 again: the scheduler restarts" rotation_restarted kube-scheduler
+rm -f "${ROOTFS}/mock-created"
+
+# sign: the new CA signs, the files of the node stay
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "sign passes" rotation_run certs_rotation_run_step sign
+rotation_files "sign" \
+  "ca-signer.crt new-ca" \
+  "ca-signer.key new-ca-key" \
+  "ca.crt old-ca new-ca" \
+  "ca.key old-ca-key"
+rotation_check "sign: the controller-manager restarts" rotation_restarted kube-controller-manager
+rotation_check "sign: the apiserver stays" eval '! rotation_restarted kube-apiserver'
+
+# pass 2: the new CAs sign, the old ones are still trusted
+# kubeadm embeds the first certificate of ca.crt
+printf '    certificate-authority-data: bmV3\n' > "${ROOTFS}/mock-admin.conf"
+printf '    - --shutdown-delay-duration=10s\n    - --request-timeout=1m30s\n' >> "${ROOTFS}/etc/kubernetes/manifests/kube-apiserver.yaml"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 2 passes" rotation_run certs_rotation_run_step 2
+assert_logged "kubeadm init phase certs all" "rotation: pass 2, kubeadm generates the certificates"
+rotation_files "pass 2" \
+  "ca.crt new-ca old-ca" \
+  "ca.key new-ca-key" \
+  "sa.pub new-sa old-sa" \
+  "sa.key new-sa-key" \
+  "kubelet-client-ca.pem new-ca old-ca" \
+  "ca-signer.crt new-ca" \
+  "ca-signer.key new-ca-key" \
+  "etcd/ca.crt new-etcd_ca old-etcd_ca" \
+  "etcd/ca.key new-etcd_ca-key"
+rotation_check "pass 2: ca.crt has the old CA while kubeadm generates the certificates" \
+  rotation_is "${ROOTFS}/kubeadm-ca.crt" new-ca old-ca
+assert_before "kubeadm init phase certs all" "MOCK kubelet_restart_by_job" "rotation: pass 2, the certificates, then kubelet"
+rotation_check "pass 2: the apiserver restarts" rotation_restarted kube-apiserver
+rotation_check "pass 2: etcd stays" eval '! rotation_restarted etcd'
+assert_logged "crictl --timeout 140s stop --timeout 110 ctr-pod-kube-apiserver" \
+  "rotation: pass 2, the apiserver has the time of its flags to stop"
+assert_logged "crictl --timeout 90s stop --timeout 60 ctr-pod-kube-scheduler" \
+  "rotation: pass 2, the flags of the apiserver don't change the time of the others"
+rotation_check "pass 2: the kubeconfig trusts both CAs" rotation_kubeconfigs_ca "${rotation_pki}/ca.crt"
+# on a worker kubelet restarts once, the TLS bootstrap goes in it (the mock of
+# kubectl doesn't write the bootstrap kubeconfig)
+touch "${ROOTFS}/etc/kubernetes/bootstrap-kubelet.conf"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 2 on a worker passes" eval 'NODE_ROLE=worker KUBEADM_TOKEN=abcdef.0123456789abcdef rotation_run certs_rotation_run_step 2'
+assert_before "set-credentials tls-bootstrap-token-user" "MOCK kubelet_restart_by_job" \
+  "rotation: pass 2 on a worker, the bootstrap kubeconfig, then kubelet"
+rotation_check "pass 2 on a worker: kubelet restarts once" \
+  test "$(grep -c "MOCK kubelet_restart_by_job\|restart kubelet" "${ROOTFS}/mock_calls.log")" = 1
+rotation_check "pass 2 on a worker: the bootstrap kubeconfig is removed" \
+  test ! -e "${ROOTFS}/etc/kubernetes/bootstrap-kubelet.conf"
+rm -rf "${ROOTFS}/etc/kubernetes/kubelet.conf" "${ROOTFS}/var/lib/kubelet/pki"
+
+# pass 3: the old CAs go, then the lock. The values change only the CAs
+rotation_check "the configurations of the node are the ones of the values" \
+  eval 'rotation_run kubeadm_sync && { rotation_run kubelet_sync_rc || true; }'
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 3 passes" rotation_run certs_rotation_run_step 3 -- certs_rotation_run_step unlock -- certs_rotation_run_step publish
+rotation_files "pass 3" \
+  "ca.crt new-ca" \
+  "sa.pub new-sa" \
+  "kubelet-client-ca.pem new-ca" \
+  "etcd/ca.crt new-etcd_ca" \
+  "etcd/ca-peer.crt new-etcd_ca_peer"
+rotation_check "pass 3: etcd restarts" rotation_restarted etcd
+rotation_check "pass 3: the controller-manager signs with ca.crt again" grep -qx \
+  "    - --cluster-signing-key-file=/etc/kubernetes/pki/ca.key" "${rotation_kcm}"
+rotation_check "pass 3: no signer files" eval '! ls "${rotation_pki}"/ca-signer.* > /dev/null 2>&1'
+rotation_check "pass 3: the kubeconfig trusts the new CA" rotation_kubeconfigs_ca "${rotation_pki}/ca.crt"
+assert_before "MOCK kubelet_restart_by_job" "last-applied-kubelet-cfg-sha256=" "rotation: pass 3, kubelet, then marked as applied"
+assert_logged "last-applied-kubeapiserver-cfg-sha256=" "rotation: pass 3, the apiserver marked as applied"
+assert_not_logged "last-applied-kubeadm-cfg-sha256=" "rotation: pass 3: the mark of kubeadm stays"
+rotation_check "unlock: no backups, no lock" test ! -e "${ROOTFS}/var/lib/kubeadm-backup"
+assert_logged "create configmap cluster-info" "rotation: publish, the CA of cluster-info"
+# the values change the configuration of kubelet too: the reconcile applies it
+echo "# old" >> "${ROOTFS}/etc/default/kubelet"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "pass 3 with other changes passes" rotation_run certs_rotation_run_step 3
+assert_not_logged "last-applied-kubelet-cfg-sha256=" \
+  "rotation: pass 3 with other changes: kubelet isn't marked as applied"
+
+# the job of a step on a node
+rotation_job() {
+  "${YQ:-yq}" "$1" "${ROOTFS}/mock-job.yaml"
+}
+echo "1/" > "${ROOTFS}/mock-job-status"
+rotation_check "the job of a step on a worker passes" rotation_run certs_rotation_node_run node-1 worker 2
+rotation_check "the job: pinned to the node" test "$(rotation_job .spec.template.spec.nodeName)" = node-1
+rotation_check "the job: named by the node" test "$(rotation_job .metadata.generateName)" = kubeadm-service-cert-rotation-step-node-1-
+rotation_check "the job: certs_rotation_run_step of the step" \
+  test "$(rotation_job '.spec.template.spec.containers[0].command | join(" ")')" = "/tmp/bin/certs_rotation_run_step 2"
+rotation_check "the job: the step is a string" \
+  test "$(rotation_job '.spec.template.spec.containers[0].command[1] | tag')" = '!!str'
+rotation_check "the job: the processes of the host" test "$(rotation_job .spec.template.spec.hostPID)" = true
+rotation_check "the job: the role of the node" \
+  test "$(rotation_job '.spec.template.spec.containers[0].env[] | select(.name == "NODE_ROLE") | .value')" = worker
+rotation_check "the job: the bootstrap token from the secret of the rotation" \
+  test "$(rotation_job '.spec.template.spec.containers[0].env[] | select(.name == "KUBEADM_TOKEN") | .valueFrom.secretKeyRef.name')" = \
+  kubeadm-service-cert-rotation-token
+rotation_check "the job on a worker: no ctrl files" eval '! rotation_job ".spec.template.spec.volumes[].name" | grep -q "^fs-ctrl$"'
+rotation_check "the job: the files of all the nodes" eval 'rotation_job ".spec.template.spec.volumes[].name" | grep -q "^fs-all$"'
+echo "/1" > "${ROOTFS}/mock-job-status"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "a failed job fails" eval '! rotation_run certs_rotation_node_run node-1 worker 2'
+assert_logged "kubectl logs -n kube-system job.batch/kubeadm-service-cert-rotation-x" "rotation: the log of the failed job"
+
+# the rotation over the nodes: the jobs of the steps succeed
+echo "1/" > "${ROOTFS}/mock-job-status"
+rotation_steps() {
+  grep '^=== ' "${ROOTFS}/tmp/script.log" | tr '\n' ';'
+}
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "the keys of the node are the ones of the values: nothing to do" rotation_run certs_rotation_orchestrate
+assert_not_logged "kubectl create -n" "rotation: nothing to do: no jobs"
+rotation_check "nothing to do: no state" test ! -e "${ROOTFS}/mock-state"
+# the old CAs on the node again
+pem old-ca > "${rotation_pki}/ca.crt"
+pem old-front_proxy_ca > "${rotation_pki}/front-proxy-ca.crt"
+pem old-sa > "${rotation_pki}/sa.pub"
+pem old-etcd_ca > "${rotation_pki}/etcd/ca.crt"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "the rotation passes" rotation_run certs_rotation_orchestrate
+rotation_check "the rotation: the steps on the nodes in their order" test "$(rotation_steps)" = \
+"=== 1: lock node-0;=== 2: lock node-1;=== 3: 1 node-0;=== 4: 1 node-1;=== 5: publish node-0;=== 6: refresh node-0;\
+=== 7: token -;=== 8: sign node-0;=== 9: 2 node-0;=== 10: 2 node-1;=== 11: refresh node-0;=== 12: 3 node-0;\
+=== 13: 3 node-1;=== 14: publish node-0;=== 15: untoken -;=== 16: unlock node-1;=== 17: unlock node-0;"
+assert_logged "create secret generic -n kube-system kubeadm-service-cert-rotation-token" \
+  "rotation: the bootstrap token in the secret of the jobs"
+rotation_check "the rotation: all the actions done" grep -qx 17 "${ROOTFS}/mock-state-deleted/done"
+rotation_check "the rotation: the state goes at the end" test ! -e "${ROOTFS}/mock-state"
+# a rerun goes on from the last action done
+cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state"
+echo 15 > "${ROOTFS}/mock-state/done"
+rotation_check "a rerun passes" rotation_run certs_rotation_orchestrate
+rotation_check "a rerun: the actions not done" test "$(rotation_steps)" = "=== 16: unlock node-1;=== 17: unlock node-0;"
+# other CAs in the values during a rotation
+cp -R "${ROOTFS}/mock-state-deleted" "${ROOTFS}/mock-state"
+echo other > "${ROOTFS}/mock-state/target"
+rotation_check "other CAs during a rotation: refused" eval '! rotation_run certs_rotation_orchestrate'
+rm -rf "${ROOTFS}/mock-state"
+# the values without the CA of the etcd peers, as kubeadm makes them
+rotation_render --set certs.etcd_ca_peer=null
+rotation_check "no CA of the etcd peers in the values: the rotation passes" rotation_run certs_rotation_orchestrate
+rotation_render
+"${HELM:-helm}" template kubeadm kubeadm "${uc1_ca[@]}" --set manifests.job_cert_rotation=true \
+  > "${ROOTFS}/tmp/rotation-job.yaml"
+rotation_check "the job of the rotation with manifests.job_cert_rotation" \
+  grep -q "^  name: kubeadm-service-cert-rotation-orchestrator-[0-9a-f]\{8\}$" "${ROOTFS}/tmp/rotation-job.yaml"
+
+# the renewal of the certificates kubeadm generates: a certificate per days to
+# its end
+renewal_cert() {
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj /CN=renewal -days "$2" -out "$1" 2> /dev/null
+}
+renewal_cert "${rotation_pki}/apiserver.crt" 400
+renewal_cert "${rotation_pki}/etcd/server.crt" 400
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew, nothing due: passes" rotation_run certs_rotation_run_step renew
+assert_not_logged "kubeadm certs renew" "rotation: renew, nothing due: kubeadm doesn't renew"
+renewal_cert "${rotation_pki}/etcd/server.crt" 50
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew, a certificate due: passes" rotation_run certs_rotation_run_step renew
+assert_logged "certs renew apiserver " "renewal: kubeadm renews the certificates of the node"
+assert_logged "certs renew etcd-server " "renewal: kubeadm renews the due one too"
+assert_not_logged "kubeadm certs renew front-proxy-client" "rotation: renew: not the certificates the node doesn't have"
+assert_not_logged "kubeadm certs renew admin.conf" "rotation: renew: not a kubeconfig without an embedded certificate"
+assert_before "kubeadm certs renew etcd-server" "component=kube-apiserver" "renewal: the certificates, then the control plane"
+rotation_check "renew: the controller-manager restarts" rotation_restarted kube-controller-manager
+rotation_check "renew: the scheduler restarts" rotation_restarted kube-scheduler
+rotation_check "renew: the apiserver restarts" rotation_restarted kube-apiserver
+rotation_check "renew: etcd stays" eval '! rotation_restarted etcd'
+assert_not_logged "MOCK kubelet_restart_by_job" "rotation: renew: kubelet stays"
+assert_before "6443/readyz" "MOCK check_run" "renewal: the apiserver is back, then the checks"
+rotation_check "renew: no backups, no lock" test ! -e "${ROOTFS}/var/lib/kubeadm-backup"
+renewal_cert "${rotation_pki}/etcd/server.crt" 400
+renewal_cert "${ROOTFS}/tmp/admin.crt" 10
+printf '    client-certificate-data: %s\n' "$(base64 < "${ROOTFS}/tmp/admin.crt" | tr -d '\n')" >> "${ROOTFS}/etc/kubernetes/admin.conf"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew, the certificate of a kubeconfig due: passes" rotation_run certs_rotation_run_step renew
+assert_logged "certs renew admin.conf " "renewal: the certificate of a kubeconfig"
+# a kubeconfig of the values points to its certificate
+printf '    client-certificate: /etc/kubernetes/pki/scheduler.pem\n' > "${ROOTFS}/etc/kubernetes/scheduler.conf"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew, a kubeconfig of the values: passes" rotation_run certs_rotation_run_step renew
+assert_not_logged "kubeadm certs renew scheduler.conf" "rotation: renew, a kubeconfig of the values: not renewed"
+rm -f "${ROOTFS}/etc/kubernetes/scheduler.conf"
+# a failed renewal: the certificates renewed before the failure come back
+echo "certs renew admin.conf" > "${ROOTFS}/mock-kubeadm-fail"
+cp "${rotation_pki}/apiserver.crt" "${ROOTFS}/tmp/apiserver.crt"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew fails: fails" eval '! rotation_run certs_rotation_run_step renew'
+rotation_check "renew fails: the certificates of the backup back" cmp -s "${ROOTFS}/tmp/apiserver.crt" "${rotation_pki}/apiserver.crt"
+rotation_check "renew fails: the apiserver restarts with them" rotation_restarted kube-apiserver
+rotation_check "renew fails: no backups, no lock" test ! -e "${ROOTFS}/var/lib/kubeadm-backup"
+rm -f "${ROOTFS}/mock-kubeadm-fail"
+mkdir -p "${ROOTFS}/var/lib/kubeadm-backup/rotation"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "renew, the reconcile locked: passes" rotation_run certs_rotation_run_step renew
+assert_not_logged "kubeadm certs renew" "rotation: renew, the reconcile locked: kubeadm doesn't renew"
+rotation_check "renew, the reconcile locked: the lock stays" test -d "${ROOTFS}/var/lib/kubeadm-backup/rotation"
+rm -rf "${ROOTFS}/var/lib/kubeadm-backup"
+# over the nodes: the control plane ones only
+rotation_check "the renewal passes" rotation_run certs_rotation_orchestrate renew
+rotation_check "the renewal: the job of the control plane node" \
+  test "$(rotation_job '.spec.template.spec.containers[0].command | join(" ")')" = "/tmp/bin/certs_rotation_run_step renew"
+rotation_check "the renewal: on the control plane node" test "$(rotation_job .spec.template.spec.nodeName)" = node-0
+mkdir -p "${ROOTFS}/mock-state"
+: > "${ROOTFS}/mock_calls.log"
+rotation_check "the renewal during a CA rotation: passes" rotation_run certs_rotation_orchestrate renew
+assert_not_logged "kubectl create -n" "rotation: the renewal during a CA rotation: no jobs"
+rm -rf "${ROOTFS}/mock-state"
+# the CronJob: with the CAs only in the values
+renewal_cronjob() {
+  "${HELM:-helm}" template kubeadm kubeadm "$@" | "${YQ:-yq}" '. | select(.kind == "CronJob")'
+}
+rotation_check "the CronJob of the renewal: runs the renewal" \
+  test "$(renewal_cronjob "${uc1_ca[@]}" | "${YQ:-yq}" '.spec.jobTemplate.spec.template.spec.containers[0].command | join(" ")')" = \
+  "/tmp/bin/certs_rotation_orchestrate renew"
+rotation_check "the CronJob of the renewal: the schedule of the values" \
+  test "$(renewal_cronjob "${uc1_ca[@]}" --set certs.renewal_cronjob.schedule="0 4 * * 0" | "${YQ:-yq}" '.spec.schedule')" = "0 4 * * 0"
+rotation_check "the CronJob of the renewal: none with manifests.cronjob_cert_renewal false" \
+  test -z "$(renewal_cronjob "${uc1_ca[@]}" --set manifests.cronjob_cert_renewal=false)"
+rotation_check "the CronJob of the renewal: none with the certificates in the values" \
+  test -z "$(renewal_cronjob "${uc1_ca[@]}" --set certs.apiserver_kubelet_client.crt=x)"
+unset NODE_ROLE NAMESPACE
+
 rootfs_clean
 
 echo "[binaries] kubeadm, kubelet and kubectl from the deb packages"
-apt_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] apt: ${msg}"
-  else
-    echo "  ❌ [FAIL] apt: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+apt_check() { assert_passes apt "$@"; }
 rootfs_new
 run_phase_runner "" -f ${ovrds}/binaries-apt.yaml
 for name in kubeadm kubelet kubectl; do
@@ -1021,16 +1478,7 @@ apt_check "the packages of the version are there: the versions are asked" grep -
 rootfs_clean
 
 echo "[etcd] the etcd of kubeadm init from a snapshot"
-etcd_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] etcd: ${msg}"
-  else
-    echo "  ❌ [FAIL] etcd: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+etcd_check() { assert_passes etcd "$@"; }
 rootfs_new
 run_phase_runner ""
 # etcd_restore <snapshot> on the node, before kubeadm init
@@ -1056,16 +1504,7 @@ rootfs_clean
 # the patch is applied, the lists are merged (the rest of the template stays)
 
 echo "[patches] daemonsets, kubelet restart job, haproxy static pod"
-patches_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] patches: ${msg}"
-  else
-    echo "  ❌ [FAIL] patches: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+patches_check() { assert_passes patches "$@"; }
 patches_dir=$(mktemp -d)
 "${HELM:-helm}" template kubeadm kubeadm -f kubeadm/overrides/test/patch.yaml > "${patches_dir}/rendered.yaml"
 # the value of the yq expression in the file is the expected one
@@ -1102,16 +1541,7 @@ rm -rf "${patches_dir}"
 # a long path (USTAR prefix), root owner, reproducible with an explicit mtime
 
 echo "[tar] links, '%' in a path, long path, owner, reproducibility"
-tar_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] tar: ${msg}"
-  else
-    echo "  ❌ [FAIL] tar: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+tar_check() { assert_passes tar "$@"; }
 tar_chart=$(mktemp -d)
 mkdir -p "${tar_chart}/templates" "${tar_chart}/out"
 cp kubeadm/templates/lib/_tar.tpl "${tar_chart}/templates/"
@@ -1192,16 +1622,7 @@ rm -rf "${gzip_chart}"
 # change (unchanged files, an absent file to remove) doesn't stop the script
 
 echo "[fs.groups] states, mode, second sync"
-files_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] files: ${msg}"
-  else
-    echo "  ❌ [FAIL] files: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+files_check() { assert_passes files "$@"; }
 files_mode() {
   stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
 }
@@ -1291,16 +1712,7 @@ rm -rf "${files_chart}"
 # (the one of the chart extended), the base isn't modified, the errors
 
 echo "[smp] strategic merge patch"
-smp_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] smp: ${msg}"
-  else
-    echo "  ❌ [FAIL] smp: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+smp_check() { assert_passes smp "$@"; }
 smp_chart=$(mktemp -d)
 mkdir -p "${smp_chart}/templates"
 cp kubeadm/templates/lib/_smp_lt.tpl "${smp_chart}/templates/"
@@ -1515,16 +1927,7 @@ rm -rf "${smp_chart}"
 # dependencies, the environment, the errors
 
 echo "[linker] symbols linked by their dependencies"
-linker_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] linker: ${msg}"
-  else
-    echo "  ❌ [FAIL] linker: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+linker_check() { assert_passes linker "$@"; }
 linker_chart=$(mktemp -d)
 mkdir -p "${linker_chart}/templates"
 cp kubeadm/templates/lib/_linker.tpl "${linker_chart}/templates/"
@@ -1601,16 +2004,7 @@ rm -rf "${linker_chart}"
 # the errors of openssl are shown
 
 echo "[tools] gen-pki.sh"
-tools_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] tools: ${msg}"
-  else
-    echo "  ❌ [FAIL] tools: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+tools_check() { assert_passes tools "$@"; }
 tools_dir=$(mktemp -d)
 "${HELM:-helm}" template kubeadm kubeadm --set manifests.secret_tools=true \
   | sed -n 's/^ *gen-pki.sh: *\(.*\)/\1/p' | base64 -d > "${tools_dir}/gen-pki.sh"
@@ -1665,16 +2059,7 @@ rm -rf "${tools_dir}"
 # builds the kubeconfig of the cluster with an admin certificate issued with it
 
 echo "[parent] the CA secret, the secrets builder"
-parent_check() {
-  local msg="$1"
-  shift
-  if "$@"; then
-    echo "  ✅ [OK] parent: ${msg}"
-  else
-    echo "  ❌ [FAIL] parent: ${msg}" >&2
-    FAILURES=$((FAILURES + 1))
-  fi
-}
+parent_check() { assert_passes parent "$@"; }
 parent_dir=$(mktemp -d)
 parent_values=(-f kubeadm/overrides/test/pki-ca.yaml --set cluster_config.kubernetesVersion=v1.37.0
   --set kubeconfig.controlPlaneEndpoint=10.0.0.10:6443 --set manifests.secret_ca_tls=true

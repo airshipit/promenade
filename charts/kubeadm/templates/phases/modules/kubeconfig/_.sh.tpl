@@ -16,7 +16,7 @@ EOF_TEMPLATE_DATA
 }
 
 #!define: kubeconfig_sync
-#!needs: ensure_dir, _kubeconfig_render
+#!needs: ensure_dir, ensure_file, _kubeconfig_render
 {{- $dirMode := tuple $envAll "/etc/kubernetes" | include "kubeadm.fs.dir_mode" }}
 {{- $dirOwner := tuple $envAll "/etc/kubernetes" | include "kubeadm.fs.dir_owner" }}
 {{- $adminMode := tuple $envAll "kubeconfig" "admin.conf" | include "kubeadm.fs.file_mode" }}
@@ -29,7 +29,8 @@ kubeconfig_sync() {
 
   if [ "${NODE_ROLE}" == "master" ]; then
     ensure_dir "${ROOTFS}/etc/kubernetes/" "{{ $dirMode }}" "{{ $dirOwner }}"
-{{- /* without pregenerated client certs kubeadm generates kubeconfigs itself */}}
+{{- /* without pregenerated client certs kubeadm generates kubeconfigs itself,
+       only their permissions are set */}}
 {{- if ($envAll.Values.certs).admin }}
     _kubeconfig_render "${ROOTFS}/etc/kubernetes/admin.conf" \
       "{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}" \
@@ -37,6 +38,8 @@ kubeconfig_sync() {
       "/etc/kubernetes/admin/pki/cluster-ca.pem"  \
       "/etc/kubernetes/admin/pki/admin.pem" \
       "/etc/kubernetes/admin/pki/admin-key.pem" "{{ $adminMode }}" "{{ $adminOwner }}"
+{{- else }}
+    [ ! -f "${ROOTFS}/etc/kubernetes/admin.conf" ] || ensure_file "${ROOTFS}/etc/kubernetes/admin.conf" "{{ $adminMode }}" "{{ $adminOwner }}"
 {{- end }}
 {{- if ($envAll.Values.certs).controller_manager }}
 
@@ -46,6 +49,8 @@ kubeconfig_sync() {
       "pki/ca.crt"  \
       "pki/controller-manager.pem" \
       "pki/controller-manager-key.pem" "{{ $ctrlMgrMode }}" "{{ $ctrlMgrOwner }}"
+{{- else }}
+    [ ! -f "${ROOTFS}/etc/kubernetes/controller-manager.conf" ] || ensure_file "${ROOTFS}/etc/kubernetes/controller-manager.conf" "{{ $ctrlMgrMode }}" "{{ $ctrlMgrOwner }}"
 {{- end }}
 {{- if ($envAll.Values.certs).scheduler }}
 
@@ -55,6 +60,8 @@ kubeconfig_sync() {
       "pki/ca.crt"  \
       "pki/scheduler.pem" \
       "pki/scheduler-key.pem" "{{ $schdlrMode }}" "{{ $schdlrOwner }}"
+{{- else }}
+    [ ! -f "${ROOTFS}/etc/kubernetes/scheduler.conf" ] || ensure_file "${ROOTFS}/etc/kubernetes/scheduler.conf" "{{ $schdlrMode }}" "{{ $schdlrOwner }}"
 {{- end }}
   fi
 

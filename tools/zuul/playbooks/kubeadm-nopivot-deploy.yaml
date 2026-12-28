@@ -68,7 +68,7 @@
     # (Calico): the pods restarted after an abrupt CA rotation
     kubeadm_cni_values:
       certs:
-        refresh_clients_selectors:
+        sa_refresh_selectors:
           - k8s-app=cilium
           - io.cilium/app=operator
           - k8s-app=kube-dns

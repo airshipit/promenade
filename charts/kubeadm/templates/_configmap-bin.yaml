@@ -27,7 +27,14 @@ metadata:
   name: {{ include "kubeadm.fullname" $envAll }}-bin
 data:
   reconcile: |+
-{{ tuple $envAll "templates/bin/_reconcile.sh.tpl" (tuple $envAll $mainDict) | include "kubeadm.bundle.template" | indent 4 }}
+{{ tuple $envAll "templates/bin/_run_in_pod_wrapper.sh.tpl" (tuple $envAll $mainDict "reconcile") | include "kubeadm.bundle.template" | indent 4 }}
+{{- if or $envAll.Values.manifests.job_cert_rotation (and $envAll.Values.manifests.cronjob_cert_renewal (not (($envAll.Values.certs).apiserver_kubelet_client).crt)) }}
+  # only with the jobs of the CA rotation or of the certificate renewal
+  certs_rotation_run_step: |+
+{{ tuple $envAll "templates/bin/_run_in_pod_wrapper.sh.tpl" (tuple $envAll $mainDict "certs_rotation_run_step") | include "kubeadm.bundle.template" | indent 4 }}
+  certs_rotation_orchestrate: |+
+{{ tuple $envAll "templates/bin/_run_in_pod_wrapper.sh.tpl" (tuple $envAll $mainDict "certs_rotation_orchestrate") | include "kubeadm.bundle.template" | indent 4 }}
+{{- end }}
   test: |+
 {{ tuple $envAll "templates/bin/_test.sh.tpl" | include "kubeadm.bundle.template" | indent 4 }}
 {{- if $envAll.Values.manifests.deployment_secrets_builder }}

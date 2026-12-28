@@ -23,7 +23,7 @@
 {{- end -}}
 
 #!define: kubelet_kubeconfig_sync_rc
-#!needs: ensure_dir, group_dir_sync, _kubeconfig_render
+#!needs: ensure_dir, ensure_file, group_dir_sync, _kubeconfig_render
 {{- $kubeletCerts := false }}
 {{- range $_,$v := ($envAll.Values.certs).nodes }}
   {{- if $v.kubelet -}}{{- $kubeletCerts = true -}}{{- end }}
@@ -39,13 +39,15 @@
 {{- $kubeletConfMode := tuple $envAll "kubelet" "kubelet.conf" | include "kubeadm.fs.file_mode" }}
 {{- $kubeletConfOwner := tuple $envAll "kubelet" "kubelet.conf" | include "kubeadm.fs.file_owner" }}
 # syncs the certificates of kubelet and kubelet.conf. Without the certificates
-# in the values kubeadm writes kubelet.conf, and only its server is set to the
-# control plane endpoint. Returns 0 if the files were changed and 1 if not
+# in the values kubeadm writes kubelet.conf, and only its server and its CA are
+# set to the control plane endpoint and the CA of the values. Returns 0 if the
+# files were changed and 1 if not
 kubelet_kubeconfig_sync_rc() {
   local pki_dir="/etc/kubernetes/pki"
   local k_crt="${ROOTFS}${pki_dir}/kubelet.pem"
   local k_key="${ROOTFS}${pki_dir}/kubelet-key.pem"
   local k_conf="${ROOTFS}/etc/kubernetes/kubelet.conf"
+  local k_ca="${ROOTFS}${pki_dir}/kubelet-client-ca.pem"
   local sha_before=$(sha256sum "${k_crt}" "${k_key}" "${k_conf}" 2>/dev/null || true)
 
   ensure_dir "${ROOTFS}${pki_dir}" "{{ $kubernetesPkiDirMode }}" "{{ $kubernetesPkiDirOwner }}"
@@ -63,6 +65,11 @@ kubelet_kubeconfig_sync_rc() {
   elif [ -f "${k_conf}" ]; then
     # kubeadm points kubelet to the endpoint the node joined via
     sed "${SED_INPLACE[@]}" -e "s|^\( *server:\).*|\1 https://{{ $envAll.Values.kubeconfig.controlPlaneEndpoint }}|" "${k_conf}"
+    # kubeadm certs renew updates the CA embedded in the other kubeconfigs only
+    if [ -f "${k_ca}" ]; then
+      sed "${SED_INPLACE[@]}" -e "s|^\( *certificate-authority-data:\).*|\1 $(base64 < "${k_ca}" | tr -d '\n')|" "${k_conf}"
+    fi
+    ensure_file "${k_conf}" "{{ $kubeletConfMode }}" "{{ $kubeletConfOwner }}"
   fi
 
   local sha_after=$(sha256sum "${k_crt}" "${k_key}" "${k_conf}" 2>/dev/null || true)
@@ -137,14 +144,13 @@ kubelet_stop() {
   systemctl stop kubelet
 }
 
-#!define: kubelet_tls_bootstrap
-# gets a new client certificate of kubelet from the new CA. kubelet goes
-# through the TLS bootstrap with the bootstrap token again, as on the join,
-# writes kubelet.conf and then the certificate once its CSR is approved. Waits
-# for them up to checks.attempts times 2 seconds apart. kubeadm join phase
-# kubelet-start isn't used because it refuses a node that is still Ready
-kubelet_tls_bootstrap() {
-  local conf="${ROOTFS}/etc/kubernetes/bootstrap-kubelet.conf" n=1
+#!define: kubelet_tls_bootstrap_prepare
+# removes the client certificate of kubelet and writes the bootstrap kubeconfig
+# with the bootstrap token: kubelet goes through the TLS bootstrap on its next
+# start, as on the join. kubeadm join phase kubelet-start isn't used because it
+# refuses a node that is still Ready
+kubelet_tls_bootstrap_prepare() {
+  local conf="${ROOTFS}/etc/kubernetes/bootstrap-kubelet.conf"
   : "${KUBEADM_TOKEN:?the bootstrap token of the cluster}"
   rm -f "${ROOTFS}/etc/kubernetes/kubelet.conf" "${ROOTFS}"/var/lib/kubelet/pki/kubelet-client-*.pem
   kubectl config --kubeconfig "${conf}" set-cluster kubernetes \
@@ -154,8 +160,14 @@ kubelet_tls_bootstrap() {
   kubectl config --kubeconfig "${conf}" set-context default --cluster kubernetes --user tls-bootstrap-token-user
   # kubectl writes it 0600
   kubectl config --kubeconfig "${conf}" use-context default
-  systemctl daemon-reload
-  systemctl restart kubelet
+}
+
+#!define: kubelet_tls_bootstrap_wait
+# waits for the end of the TLS bootstrap up to checks.attempts times 2 seconds
+# apart and removes the bootstrap kubeconfig: kubelet writes kubelet.conf and
+# then the certificate once its CSR is approved
+kubelet_tls_bootstrap_wait() {
+  local n=1
   until [ -f "${ROOTFS}/etc/kubernetes/kubelet.conf" ] && [ -f "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-current.pem" ]; do
     if [ "${n}" -ge {{ $envAll.Values.checks.attempts | int }} ]; then
       echo "kubelet didn't go through the TLS bootstrap" >&2
@@ -164,5 +176,15 @@ kubelet_tls_bootstrap() {
     n=$((n + 1))
     sleep 2
   done
-  rm -f "${conf}"
+  rm -f "${ROOTFS}/etc/kubernetes/bootstrap-kubelet.conf"
+}
+
+#!define: kubelet_tls_bootstrap
+#!needs: kubelet_tls_bootstrap_prepare, kubelet_tls_bootstrap_wait
+# gets a new client certificate of kubelet from the new CA
+kubelet_tls_bootstrap() {
+  kubelet_tls_bootstrap_prepare
+  systemctl daemon-reload
+  systemctl restart kubelet
+  kubelet_tls_bootstrap_wait
 }

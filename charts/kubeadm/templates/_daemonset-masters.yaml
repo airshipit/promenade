@@ -74,25 +74,7 @@ spec:
       terminationGracePeriodSeconds: 3600
       containers:
         - name: anchor
-          image: {{ $envAll.Values.images.tags.anchor }}
-          imagePullPolicy: {{ $envAll.Values.images.pull_policy }}
-          securityContext:
-            privileged: true
-          env:
-          - name: NODE_IP
-            valueFrom:
-              fieldRef:
-                fieldPath: status.hostIP
-          - name: NODE_NAME
-            valueFrom:
-              fieldRef:
-                fieldPath: spec.nodeName
-          - name: NODE_ROLE
-            value: "master"
-          - name: POD_NAME
-            valueFrom:
-              fieldRef:
-                fieldPath: metadata.name
+{{ tuple $envAll $mainDict "master" | include "kubeadm.wrapper_pod.container" | indent 10 }}
           command:
             - /bin/sh
             - -c
@@ -121,44 +103,5 @@ spec:
               - cat
               - /host{{ $envAll.Values.anchor.reconcile.host_dir }}/ready
 
-          volumeMounts:
-            - name: host
-              mountPath: /host
-              mountPropagation: HostToContainer
-
-            - name: bin
-              mountPath: /tmp/bin
-
-{{- range $archive := list "all" "ctrl" "all-pernode" "ctrl-pernode" }}
-{{- if include "kubeadm.fs.hasFiles" (tuple (get $mainDict "fs") $archive) }}
-            - name: fs-{{ $archive }}
-              mountPath: /tmp/fs/{{ $archive }}.tar
-{{- if hasSuffix "-pernode" $archive }}
-              subPathExpr: $(NODE_NAME).tar
-{{- else }}
-              subPath: {{ $archive }}.tar
-{{- end }}
-{{- end }}
-{{- end }}
-
-            - name: pod-tmp
-              mountPath: /tmp
       volumes:
-        - name: host
-          hostPath:
-            path: /
-        - name: bin
-          configMap:
-            name: {{ include "kubeadm.fullname" $envAll }}-bin
-            defaultMode: 0555
-{{- range $archive := list "all" "ctrl" "all-pernode" "ctrl-pernode" }}
-{{- if include "kubeadm.fs.hasFiles" (tuple (get $mainDict "fs") $archive) }}
-        - name: fs-{{ $archive }}
-          secret:
-            secretName: {{ include "kubeadm.fullname" $envAll }}-fs-{{ $archive }}
-            defaultMode: 0600
-{{- end }}
-{{- end }}
-
-        - name: pod-tmp
-          emptyDir: {}
+{{ tuple $envAll $mainDict "master" | include "kubeadm.wrapper_pod.volumes" | indent 8 }}

@@ -11,12 +11,14 @@ The bootstrap uses `helm template`, which generates a bash wrapper for `kubeadm 
 ## Key Capabilities
 
 * **bootstrap** a cluster, by hand or by a provisioner (e.g. cloud-init);
-* **reconfigure** the nodes from `values.yaml`;
+* **reconfigure** the nodes to align with `values.yaml` (including the CAs: enable `manifests.job_cert_rotation` to orchestrate the change of the CAs without cluster downtime);\
+  ***Note**: the job runs longer than the timeout of an upgrade: with Flux, set `disableWaitForJobs: true` in the HelmRelease.*
 * **upgrade** the versions of Kubernetes, the container runtime and the tools;
-* **rotate** the CAs (abruptly), the API alive or not, and roll them back;
+* **check** the nodes and the whole cluster, warn about certificates that expire soon;
+* **renew** the certificates kubeadm generates before they expire, without downtime (`certs.renewal_cronjob`);
+* **rotate** the CAs abruptly via an external orchestrator (e.g. over ssh), whether the API is alive or not, and roll them back;
 * **restore** a lost control plane from an etcd snapshot;
 * provide the **VIP** of the control plane endpoint, haproxy or kube-vip;
-* **check** the nodes and the whole cluster, warn about certificates that expire soon;
 * Optional: be **managed from a parent cluster** (No-Pivot) - the release there builds the kubeconfig of the cluster with an admin certificate issued with its CA (`manifests.deployment_secrets_builder`).
 
 See the [reference orchestrations](overrides/reference/README.md).
@@ -121,21 +123,3 @@ The cluster of `overrides/reference/orchestration-ssh-ca.yaml`, the one the gate
    ```
 
    then apply them on top of the values of the release: `helm upgrade kubeadm ./kubeadm.tgz --namespace kube-system --reuse-values -f values.yaml`.
-
-## Roadmap
-
-The chart has been in production for a year, and its core is stable. Below are the next steps and the wishlist, subject to change.
-
-### Backlog
-- **Automated & Manual Cert Rotation:** Support certificate rotation using the existing CA via scheduled `CronJob` instances or manual `Job` triggers.
-- **Seamless CA Migration:** an intermittent dual-CA trust period with dual-signed / fallback verification. The abrupt one is the rebootstrap.
-
-### Triage
-- **Hosted control plane:** a big question whether to do it at all; if so, a big override and a gate. A hosted control plane cluster: the control plane runs as pods on the parent cluster, the target cluster has worker nodes only. A moderate amount of work assembled from standard pieces, without changes to the core of the chart:
-  - **Profile, not core code:** the control plane templates ship as files in the chart, disabled by default, and a profile values file (e.g. `profiles/hosted-control-plane.yaml`) wires them in through `bundle.manifests` and disables what isn't needed (masters anchor, VIP).
-  - **Control plane on the parent:** `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` Deployments, the API exposed through a LoadBalancer, NodePort or Ingress with SNI passthrough. Upgrades become rollouts on the parent instead of `kubeadm upgrade node`.
-  - **Datastore:** `kine` (SQL backend, lighter, fits small and edge clusters) or an etcd StatefulSet for bigger ones.
-  - **Konnectivity:** the server as a sidecar of the apiserver (`EgressSelectorConfiguration`), the agents as static pods on the workers, like the HAProxy one, authenticated with mTLS certificates delivered by the chart. Needed for `logs`, `exec`, webhooks and metrics from the parent to the nodes.
-  - **PKI:** all certificates pregenerated or issued by cert-manager (CA `Issuer`), the apiserver certificate covering the external endpoint.
-  - **Cluster-side kubeadm phases:** `upload-config`, `bootstrap-token` and the `coredns`/`kube-proxy` addons run by a Job on the parent against the hosted API, so the workers join with the usual `kubeadm join` and are reconciled by the workers anchor.
-  - **Checks:** the profile replaces the control plane test (Deployments on the parent cluster, kubeconfig from a Secret, datastore and konnectivity checks), the worker checks stay as is.

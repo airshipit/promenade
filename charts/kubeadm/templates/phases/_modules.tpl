@@ -32,6 +32,7 @@
   "templates/phases/modules/backup/_.sh.tpl"
   "templates/phases/modules/binaries/_.sh.tpl"
   "templates/phases/modules/certs/_.sh.tpl"
+  "templates/phases/modules/certs/_rotation-steps.sh.tpl"
   "templates/phases/modules/checks/_.sh.tpl"
   "templates/phases/modules/cri/_.sh.tpl"
   "templates/phases/modules/etcd/_.sh.tpl"
@@ -43,11 +44,17 @@
   "templates/phases/modules/os/_.sh.tpl"
   "templates/phases/modules/reconcile/_.sh.tpl"
   "templates/phases/modules/vip/_.sh.tpl"
-  "templates/phases/_phase_runner.sh.tpl"
-  "templates/phases/_reconciler.sh.tpl"
-  "templates/phases/_overrides.sh.tpl"
 -}}
-{{- range $module := $modules -}}
+{{/* these go after all the modules: the cert orchestrator renders its jobs with
+     the archives the modules fill */}}
+{{- $orchestrators := list
+  "templates/phases/_reconciler.sh.tpl"
+  "templates/phases/_cert_orchestrator.sh.tpl"
+  "templates/phases/_phase_runner.sh.tpl"
+-}}
+{{/* _overrides.sh.tpl is always the very last one, so that it can override any
+     function of the files above */}}
+{{- range $module := concat $modules $orchestrators (list "templates/phases/_overrides.sh.tpl") -}}
   {{- $path := $module -}}
   {{- $callSymbolsFromSh := true -}}
   {{- if kindIs "slice" $module -}}

@@ -81,6 +81,26 @@ compare_copy_file() {
   return "${changed}"
 }
 
+#!define: node_files_match_fsgroup_source_rc
+#!needs: subst_node_env
+# 0 if the files $@ (<file of the values>:<file of the node>, or a pattern and
+# a directory with / at the end) are the same on the node
+node_files_match_fsgroup_source_rc() {
+  local pair src dst
+  for pair in "$@"; do
+    # not quoted: the pattern
+    for src in "${ROOTFS}/run/kubeadm/"${pair%%:*}; do
+      [ -f "${src}" ] || continue
+      dst="${ROOTFS}${pair#*:}"
+      case "${dst}" in
+        */) dst="${dst}${src##*/}" ;;
+      esac
+      # some files have the variables of the node substituted
+      cmp -s "${src}" "${dst}" || subst_node_env "${src}" | cmp -s - "${dst}" || return 1
+    done
+  done
+}
+
 #!define: subst_node_env
 # replaces the ${NODE_*} placeholders with the values of the node
 subst_node_env() {
@@ -107,17 +127,25 @@ group_dir_files() {
 }
 
 #!define: _groups_sha256
-# prints the checksum of the files of the groups $3... group_dir_sync copies
+# prints the checksum of the files of the groups $3... group_dir_sync copies.
+# --exclude <group>/<file> leaves a file out, may be repeated
 _groups_sha256() {
-  local rootfs="$1" node_role="$2" group archive file
+  local rootfs="$1" node_role="$2" groups="" excluded=" " group archive file
   shift 2
-  for group in "$@"; do
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --exclude) excluded="${excluded}$2 "; shift 2 ;;
+      *) groups="${groups} $1"; shift ;;
+    esac
+  done
+  for group in ${groups}; do
     for archive in all ctrl all-pernode ctrl-pernode; do
       case "${archive}" in
         ctrl*) [ "${node_role}" == "master" ] || continue ;;
       esac
       for file in "${rootfs}/run/kubeadm/${archive}/${group}"/*; do
         [ -f "${file}" ] || continue
+        [[ "${excluded}" != *" ${group}/${file##*/} "* ]] || continue
         sha256sum "${file}"
       done
     done

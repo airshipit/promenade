@@ -1,0 +1,17 @@
+# the restart of kubelet and the checks need a cluster (test.sh, rotation)
+bundle:
+  tpl:
+    "templates/phases/_overrides.sh.tpl": |
+      #!define: kubelet_restart_by_job
+      kubelet_restart_by_job() {
+        echo "[MOCK kubelet_restart_by_job]" >> "${ROOTFS}/mock_calls.log"
+        # kubelet of a worker goes through the TLS bootstrap
+        if [ "${NODE_ROLE}" == worker ]; then
+          mkdir -p "${ROOTFS}/var/lib/kubelet/pki"
+          touch "${ROOTFS}/etc/kubernetes/kubelet.conf" "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-current.pem"
+        fi
+      }
+      #!define: check_run
+      check_run() {
+        echo "[MOCK check_run]" >> "${ROOTFS}/mock_calls.log"
+      }

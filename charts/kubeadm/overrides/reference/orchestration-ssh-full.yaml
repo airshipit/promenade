@@ -160,8 +160,9 @@ kubeconfig:
   controlPlaneLocalEndpoint: 127.0.0.1:6443
 
 certs:
-  # ssh-rebootstrap.sh --refresh-clients: the ones of the chart and Cilium
-  refresh_clients_selectors:
+  # ssh-rebootstrap.sh --refresh-sa-in-selected-pods: the ones of the chart
+  # and Cilium
+  sa_refresh_selectors:
     - k8s-app=cilium
     - io.cilium/app=operator
     - k8s-app=kube-dns
@@ -238,6 +239,14 @@ bundle:
         extraArgs:
           - name: service-node-port-range
             value: {{ .Values.network.service_node_port_range | quote }}
+          # fails /readyz and keeps listening 10s, longer than haproxy takes to
+          # mark it down (3 checks 2s apart): the new connections don't meet a
+          # closed port. Then closes its watches instead of waiting for them up
+          # to the request timeout (60s)
+          - name: shutdown-delay-duration
+            value: 10s
+          - name: shutdown-watch-termination-grace-period
+            value: 5s
       controllerManager:
         extraArgs:
           - name: terminated-pod-gc-threshold
@@ -763,13 +772,13 @@ bundle:
 
       usage() {
         cat << EOF
-      Usage: ssh-rebootstrap.sh [--refresh-clients] | [-- <phase> [<arguments>]]...
+      Usage: ssh-rebootstrap.sh [--refresh-sa-in-selected-pods] | [-- <phase> [<arguments>]]...
 
         without options: the lock and the backups on all the nodes, then the
         rest of the default phases on all the nodes at once
-        --refresh-clients: then the pods of certs.refresh_clients_selectors
-        are deleted (they keep the CA and the service account tokens of the
-        old ones)
+        --refresh-sa-in-selected-pods: then the pods of
+        certs.sa_refresh_selectors are deleted (they keep the CA and the service
+        account tokens of the old ones)
         -- <phase> <arguments>: these phases of the rebootstrap profile in
         this order on all the nodes at once (backup restore, backup remove)
 
@@ -779,11 +788,11 @@ bundle:
       }
 
       PHASE_ARGS=()
-      REFRESH_CLIENTS=false
+      REFRESH_SA_IN_SELECTED_PODS=false
       while [ $# -gt 0 ]; do
         case "$1" in
           --) PHASE_ARGS=(--run "$@"); break ;;
-          --refresh-clients) REFRESH_CLIENTS=true ;;
+          --refresh-sa-in-selected-pods) REFRESH_SA_IN_SELECTED_PODS=true ;;
           -h|--help) usage ;;
           *) echo "Unknown option: $1" >&2; usage 1 ;;
         esac
@@ -812,8 +821,8 @@ bundle:
       fi
 
       # the control plane nodes first: the workers need the API with the new CAs
-      PHASES=(-- certs_sync -- kubeconfig_sync -- kubelet_sync_rc -- kubelet_stop -- static_pods_stop
-        -- cri_restart -- kubelet_start -- kubelet_mark_applied -- check_run)
+      PHASES=(-- certs_sync -- kubeconfig_sync -- kubelet_sync_rc -- kubeadm_sync -- kubelet_stop
+        -- static_pods_stop -- cri_restart -- kubelet_start -- kubelet_mark_applied -- kubeapiserver_mark_applied -- check_run)
       for role in master worker; do
         echo "=== the new files and the restart of the components on the ${role} nodes"
         for node in "${NODES[@]}"; do
@@ -830,9 +839,9 @@ bundle:
       start_node "${FIRST_MASTER}" --run -- kubeadm_cluster_info
       wait_nodes
 
-      if [ "${REFRESH_CLIENTS}" = true ]; then
-        echo "=== the pods of certs.refresh_clients_selectors from ${FIRST_MASTER}"
-        start_node "${FIRST_MASTER}" --run -- certs_refresh_clients
+      if [ "${REFRESH_SA_IN_SELECTED_PODS}" = true ]; then
+        echo "=== the pods of certs.sa_refresh_selectors from ${FIRST_MASTER}"
+        start_node "${FIRST_MASTER}" --run -- certs_refresh_sa_in_selected_pods
         wait_nodes
       fi
 

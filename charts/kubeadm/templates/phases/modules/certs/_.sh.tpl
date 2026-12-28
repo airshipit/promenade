@@ -227,7 +227,20 @@ certs_generate_with_kubeadm() {
   fi
 }
 
-#!define: certs_ca_guard
+#!define: CERTS_CA_FILES
+# the CA files and the public key of the service accounts, each one as
+# <the file of the values in /run/kubeadm>:<the file of the node>
+CERTS_CA_FILES=(
+  ctrl/_pkipub/ca.crt:/etc/kubernetes/pki/ca.crt
+  ctrl/_adminpkipub/cluster-ca.pem:/etc/kubernetes/admin/pki/cluster-ca.pem
+  all/_kubeletpkipub/kubelet-client-ca.pem:/etc/kubernetes/pki/kubelet-client-ca.pem
+  ctrl/_pkipub/front-proxy-ca.crt:/etc/kubernetes/pki/front-proxy-ca.crt
+  ctrl/_etcdpub/ca.crt:/etc/kubernetes/pki/etcd/ca.crt
+  ctrl/_etcdpub/ca-peer.crt:/etc/kubernetes/pki/etcd/ca-peer.crt
+  ctrl/_pkipub/sa.pub:/etc/kubernetes/pki/sa.pub
+)
+
+#!define: _certs_ca_changed
 
 # prints the public key of a certificate or a public key file, or the content
 # of any other file
@@ -235,28 +248,31 @@ _public_key() {
   openssl x509 -noout -pubkey -in "$1" 2>/dev/null || openssl pkey -pubin -in "$1" 2>/dev/null || cat "$1"
 }
 
+# prints the ones of the files $@ (as in CERTS_CA_FILES) of the node whose keys
+# differ from the ones of the values. A CA certificate renewed with the same
+# key is the same
+_certs_ca_changed() {
+  local file src dst
+  for file in "$@"; do
+    src="${ROOTFS}/run/kubeadm/${file%%:*}"
+    dst="${ROOTFS}${file#*:}"
+    # a copy of ca.crt
+    [ "${dst##*/}" != cluster-ca.pem ] || continue
+    [ -f "${src}" ] && [ -f "${dst}" ] || continue
+    [ "$(_public_key "${src}")" = "$(_public_key "${dst}")" ] || echo "${file#*:}"
+  done
+}
+
+#!define: certs_ca_guard
+#!needs: CERTS_CA_FILES, _certs_ca_changed
 # fails if the values deliver other CA or service account keys than the ones
 # of the node. A CA certificate renewed with the same key passes
 certs_ca_guard() {
-  local src dst changed=""
-  while read -r src dst; do
-    [ -f "${ROOTFS}/run/kubeadm/${src}" ] && [ -f "${ROOTFS}${dst}" ] || continue
-    if [ "$(_public_key "${ROOTFS}/run/kubeadm/${src}")" != "$(_public_key "${ROOTFS}${dst}")" ]; then
-      case "${changed} " in
-        *" ${dst} "*) ;;
-        *) changed="${changed} ${dst}" ;;
-      esac
-    fi
-  done << EOF_CA_GUARD
-ctrl/_pkipub/ca.crt /etc/kubernetes/pki/ca.crt
-all/_kubeletpkipub/kubelet-client-ca.pem /etc/kubernetes/pki/kubelet-client-ca.pem
-ctrl/_pkipub/front-proxy-ca.crt /etc/kubernetes/pki/front-proxy-ca.crt
-ctrl/_etcdpub/ca.crt /etc/kubernetes/pki/etcd/ca.crt
-ctrl/_pkipub/sa.pub /etc/kubernetes/pki/sa.pub
-EOF_CA_GUARD
+  local changed
+  changed=$(_certs_ca_changed "${CERTS_CA_FILES[@]}")
   if [ -n "${changed}" ]; then
-    echo "certs_ca_guard: the values deliver other keys than the ones of the node:${changed}" >&2
-    echo "certs_ca_guard: the CAs are rotated by the rebootstrap, revert certs in the values" >&2
+    echo "certs_ca_guard: the values deliver other keys than the ones of the node: $(echo ${changed})" >&2
+    echo "certs_ca_guard: the CAs are changed by the rotation (manifests.job_cert_rotation) or the rebootstrap, or revert certs in the values" >&2
     return 1
   fi
   echo "certs_ca_guard: the keys of the node match the values"
@@ -324,22 +340,22 @@ _certs_expiry_warn() {
 }
 
 # warns about the certificates of the node that expire in less than
-# checks.certs_expiry_days days: the files of /etc/kubernetes/pki and
-# /var/lib/kubelet/pki and the client certificates of /etc/kubernetes/*.conf.
+# checks.certs_expiry_days days: the files of /etc/kubernetes/pki, the client
+# certificate of kubelet and the client certificates of /etc/kubernetes/*.conf.
 # A warning doesn't fail the checks
 certs_expiry_check() {
-  local days={{ $envAll.Values.checks.certs_expiry_days | int }} dir file pem
+  local days={{ $envAll.Values.checks.certs_expiry_days | int }} file pem
   if [ "${days}" -le 0 ]; then
     check_result SKIP cert-expiry "checks.certs_expiry_days is 0"
     return 0
   fi
-  for dir in /etc/kubernetes/pki /var/lib/kubelet/pki; do
-    [ -d "${ROOTFS}${dir}" ] || continue
-    # kubelet-client-current.pem is the current one of the rotated client
-    # certificates, the older ones stay next to it
-    for file in $(find "${ROOTFS}${dir}" -name '*.crt' -o -name kubelet-client-current.pem | sort); do
-      _certs_expiry_warn "${file#"${ROOTFS}"}" "${days}" < "${file}"
-    done
+  # kubelet-client-current.pem is the current one of the rotated client
+  # certificates. The serving certificate next to it is left out: kubelet
+  # signs it itself, never renews it, and the apiserver doesn't check it
+  for file in $(find "${ROOTFS}/etc/kubernetes/pki" -name '*.crt' 2> /dev/null | sort) \
+    "${ROOTFS}/var/lib/kubelet/pki/kubelet-client-current.pem"; do
+    [ -f "${file}" ] || continue
+    _certs_expiry_warn "${file#"${ROOTFS}"}" "${days}" < "${file}"
   done
   for file in "${ROOTFS}"/etc/kubernetes/*.conf; do
     [ -f "${file}" ] || continue
@@ -349,7 +365,56 @@ certs_expiry_check() {
   return 0
 }
 
-#!define: certs_refresh_clients
+#!define: _certs_renewable
+#!needs: _kubeadm_certs
+# prints the certificates of the node kubeadm certs renew renews, by its names
+# and their files. A kubeconfig only if its certificate is embedded: the ones
+# of the values point to their files, kubeadm refuses them
+_certs_renewable() {
+  local name file
+  while read -r name file; do
+    [ -f "${ROOTFS}${file}" ] || continue
+    case "${name}" in
+      *.conf) grep -q '^ *client-certificate-data:' "${ROOTFS}${file}" || continue ;;
+    esac
+    echo "${name} ${file}"
+  done < <(_kubeadm_certs)
+}
+
+#!define: certs_renewal_due_rc
+#!needs: _certs_renewable
+# 0 if one of the certificates kubeadm renews on the node expires in less than
+# certs.renewal_cronjob.days days
+certs_renewal_due_rc() {
+  local seconds=$(({{ $envAll.Values.certs.renewal_cronjob.days | int }} * 86400)) name file pem
+  while read -r name file; do
+    case "${name}" in
+      *.conf) pem=$(sed -n 's/^ *client-certificate-data: *//p' "${ROOTFS}${file}" | base64 -d 2> /dev/null) || continue ;;
+      *) pem=$(cat "${ROOTFS}${file}") ;;
+    esac
+    openssl x509 -noout -checkend "${seconds}" <<< "${pem}" > /dev/null || return 0
+  done < <(_certs_renewable)
+  return 1
+}
+
+#!define: certs_renew
+#!needs: kubeadm_node_config, _certs_renewable
+# renews the certificates kubeadm generated on a control plane node by the CAs
+# of the node, with new keys. kubelet renews its client certificate itself.
+# The failures are returned: it runs in a condition, where errexit doesn't work
+certs_renew() {
+  local dir name file rc=0
+  dir=$(mktemp -d)
+  kubeadm_node_config > "${dir}/config.yaml" || rc=1
+  while [ "${rc}" -eq 0 ] && read -r name file; do
+    kubeadm certs renew "${name}" --config "${dir}/config.yaml" || rc=1
+  done < <(_certs_renewable)
+  rm -rf "${dir}"
+  return "${rc}"
+}
+
+#!define: certs_refresh_sa_in_selected_pods
+{{- $fullname := include "kubeadm.fullname" $envAll }}
 
 # waits until kube-root-ca.crt of all the namespaces has the new CA. The
 # controller-manager publishes it, the pods started before that keep the old one
@@ -385,13 +450,55 @@ _delete_pods() {
   return 1
 }
 
-# restarts the pods of certs.refresh_clients_selectors. It's needed after an
-# abrupt CA rotation because the pods keep the CA and the service account
-# tokens they started with
-certs_refresh_clients() {
+# restarts the Deployments, DaemonSets and StatefulSets of the pods of the
+# selector $1 one after another and waits for each rollout, deletes the pods
+# without an owner one by one. The anchors of the chart are left alone: their
+# kubectl reads the CA of the pod on each call, and they aren't ready while
+# the rotation locks them
+_restart_pods_rolling() {
+  local kubectl=(kubectl --kubeconfig "${ROOTFS}/etc/kubernetes/admin.conf")
+  local ns kind name pod owner owners=""
+  while IFS='|' read -r ns kind name pod; do
+    case "${kind}" in
+      "")
+        "${kubectl[@]}" -n "${ns}" delete pod "${pod}" --wait
+        continue
+        ;;
+      ReplicaSet)
+        owner=$("${kubectl[@]}" -n "${ns}" get replicaset "${name}" \
+          -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')
+        ;;
+      *)
+        owner="${kind}/${name}"
+        ;;
+    esac
+    case "${owner}" in
+      DaemonSet/{{ $fullname }}-masters-anchor | DaemonSet/{{ $fullname }}-workers-anchor) ;;
+      Deployment/* | DaemonSet/* | StatefulSet/*)
+        case " ${owners} " in
+          *" ${ns}/${owner} "*) ;;
+          *) owners="${owners} ${ns}/${owner}" ;;
+        esac
+        ;;
+    esac
+  done < <("${kubectl[@]}" get pods --all-namespaces -l "$1" \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}|{.metadata.ownerReferences[0].kind}|{.metadata.ownerReferences[0].name}|{.metadata.name}{"\n"}{end}')
+  for owner in ${owners}; do
+    "${kubectl[@]}" -n "${owner%%/*}" rollout restart "${owner#*/}"
+    "${kubectl[@]}" -n "${owner%%/*}" rollout status "${owner#*/}" --timeout={{ mul 2 ($envAll.Values.checks.attempts | int) }}s
+  done
+}
+
+# restarts the pods of certs.sa_refresh_selectors in this order, because
+# they keep the CA and the service account tokens they started with: all at
+# once after the abrupt rotation, one after another with $1 rolling during the
+# rotation without downtime
+certs_refresh_sa_in_selected_pods() {
+  local restart=_delete_pods
+  [ "${1:-}" != rolling ] || restart=_restart_pods_rolling
   _wait_root_ca || return 1
-{{- range $selector := $envAll.Values.certs.refresh_clients_selectors }}
-  _delete_pods {{ $selector | quote }}
+{{- range $selector := $envAll.Values.certs.sa_refresh_selectors }}
+  "${restart}" {{ $selector | quote }}
 {{- end }}
   return 0
 }
