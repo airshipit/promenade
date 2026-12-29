@@ -719,7 +719,7 @@ images:
     kube_vip: ghcr.io/kube-vip/kube-vip:v1.3.2
     # the child lifecycle manager
     # (manifests.deployment_child_lifecycle_manager): Python 3, its standard
-    # library only, and openssl 3.4 or newer; multi-arch
+    # library only, and openssl 3.0 or newer; multi-arch
     child_lifecycle_manager: docker.io/library/python:3.14.9-slim-trixie
   pull_policy: "IfNotPresent"
 
@@ -749,27 +749,32 @@ manifests:
   # certs.renewal_cronjob
   cronjob_cert_renewal: true
 
-  # for the release on a parent cluster, one of the two:
-  # 1. it manages the child: deployment_child_lifecycle_manager,
-  #    secret_kubeconfig, rbac_child_lifecycle_manager and secret_ca_tls are
-  #    true,
-  # 2. it only keeps the kubeconfig of the child: the same and
-  #    secret_child_manifests is false.
-  # Both need certs.ca. Only one release may manage the child: the manager
-  # applies nothing and isn't ready while a Helm release in the child itself
-  # has the anchors
+  # the child lifecycle manager needs deployment_child_lifecycle_manager,
+  # secret_kubeconfig, rbac_child_lifecycle_manager and secret_ca_tls, all
+  # true, and certs.ca. It runs in one of the ways:
+  # 1. on a parent cluster, it manages the child,
+  # 2. on a parent cluster, it only keeps the kubeconfig of the child:
+  #    secret_child_manifests is false, and so are the gates of the anchors
+  #    above, or the parent gets them: daemonset_masters, daemonset_workers,
+  #    configmap_bin, rbac_anchor, helm_test, etcd_service, job_cert_rotation
+  #    and cronjob_cert_renewal,
+  # 3. in the cluster itself, next to the anchors: secret_child_manifests is
+  #    false. It builds the phase-runner scripts (phase_runner.built_by) into
+  #    their Secrets. If nobody needs the admin kubeconfig, set
+  #    secret_kubeconfig and secret_ca_tls to false.
+  # Only one release may manage the child: the manager applies nothing and
+  # isn't ready while a Helm release in the child itself has the anchors
 
   # the child lifecycle manager: the kubeconfig of the cluster into
   # <fullname>-kubeconfig (key value) with an admin client certificate it issues with the CA
   # <fullname>-ca (see admin_credentials).
-  # With it the anchors, their files and jobs enabled above aren't in the
-  # release: the manager applies them to the child from the Secret
-  # <fullname>-child-manifests. It is ready once the anchors of the child are,
-  # or if the child doesn't exist yet
+  # It is ready once the anchors of the child are, or if the child doesn't
+  # exist yet
   deployment_child_lifecycle_manager: false
-  # what the manager applies to the child. false: only the kubeconfig, e.g. to
-  # pivot: a release in the child itself has the anchors, the parent may go then.
-  # The manager doesn't touch the child, what it applied before stays there
+  # what the manager applies to the child: the anchors and their jobs enabled
+  # above are in the Secret <fullname>-child-manifests and not in the release.
+  # false: they are in the release, as without the manager. The manager
+  # doesn't touch the child, what it applied before stays there
   secret_child_manifests: true
   secret_kubeconfig: false
   rbac_child_lifecycle_manager: false

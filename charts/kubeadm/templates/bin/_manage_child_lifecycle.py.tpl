@@ -37,7 +37,8 @@
 # ready and nothing is applied while a Helm release in the child has the same
 # objects: only one release may manage the child.
 # Without the Secret (manifests.secret_child_manifests) it only keeps the
-# kubeconfig.
+# kubeconfig, and without manifests.secret_kubeconfig it only builds the
+# scripts.
 #
 # A new kubeconfig replaces the one in the Secret once the child accepts it,
 # e.g. after the VIP moves to the new endpoint. A new CA of the values with
@@ -55,6 +56,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import ssl
 import subprocess
@@ -80,6 +82,7 @@ ROTATION_JOB = "/run/child-manifests/cert-rotation-orchestrator.json"
 CA_SECRET = {{ printf "%s-ca" $fullname | toJson }}
 COMPRESS_FS = {{ $envAll.Values.phase_runner.compress_fs | toJson }}
 KUBECONFIG_SECRET = {{ printf "%s-kubeconfig" $fullname | toJson }}
+KEEPS_KUBECONFIG = {{ ternary "True" "False" $envAll.Values.manifests.secret_kubeconfig }}
 CHILD_NAMESPACE = {{ $envAll.Values.child_lifecycle_manager.namespace | toJson }}
 # the label of the objects the manager applies
 MANAGER_LABEL = "kubeadm-child-lifecycle-manager"
@@ -95,11 +98,28 @@ CLIENT = {{ $admin.common_name | toJson }}
 ORGANIZATIONS = {{ $admin.organizations | toJson }}
 DURATION = {{ $admin.duration | toJson }}
 RENEW_BEFORE = {{ $admin.renew_before | toJson }}
-# the extensions of a client certificate of kubeadm
+# openssl ca with the extensions of a client certificate of kubeadm. The paths
+# are in the directory openssl runs in
 OPENSSL_CONFIG = b"""[req]
 distinguished_name = subject
-x509_extensions = client
 [subject]
+[ca]
+default_ca = issuer
+[issuer]
+database = index.txt
+serial = serial
+new_certs_dir = .
+certificate = ca.crt
+private_key = ca.key
+default_md = sha256
+policy = policy
+# the subject of the request as it is, the organizations before the name
+preserve = yes
+unique_subject = no
+x509_extensions = client
+[policy]
+organizationName = optional
+commonName = supplied
 [client]
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
@@ -190,9 +210,18 @@ def phase_runner_sync():
             print(f"the script of the Secret {name} is built", flush=True)
 
 
-def openssl(*args):
-    """runs openssl, returns its output"""
-    return subprocess.run(["openssl", *args], check=True, stdout=subprocess.PIPE).stdout
+def openssl(*args, cwd=None):
+    """runs openssl, returns its output, shows its errors if it fails"""
+    result = subprocess.run(["openssl", *args], capture_output=True, cwd=cwd)
+    if result.returncode:
+        sys.stderr.write(result.stderr.decode(errors="replace"))
+        result.check_returncode()
+    return result.stdout
+
+
+def asn1_time(at):
+    """the time in seconds for openssl"""
+    return time.strftime("%Y%m%d%H%M%SZ", time.gmtime(at))
 
 
 def pem_block(pem, kind):
@@ -210,25 +239,30 @@ def kubeconfig_build(ca, endpoint):
     """a kubeconfig with a new client certificate, returns the data for the
     Secret"""
     pki = f"{WORK}/pki"
-    os.makedirs(pki, mode=0o700, exist_ok=True)
+    shutil.rmtree(pki, ignore_errors=True)
+    os.makedirs(pki, mode=0o700)
     ca_crt = pem_block(ca["tls.crt"], "CERTIFICATE")
-    for name, data in (("ca.crt", ca_crt), ("ca.key", ca["tls.key"]), ("openssl.cnf", OPENSSL_CONFIG)):
+    for name, data in (("ca.crt", ca_crt), ("ca.key", ca["tls.key"]), ("openssl.cnf", OPENSSL_CONFIG),
+                       ("index.txt", b""), ("serial", b"%032X\n" % (int.from_bytes(os.urandom(16), "big") >> 1))):
         with open(os.open(f"{pki}/{name}", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
             file.write(data)
     expires = int(time.time()) + seconds(DURATION)
     try:
         # valid since the CA is, as kubeadm does: the clocks of the nodes may differ
-        start = openssl("x509", "-in", f"{pki}/ca.crt", "-noout", "-startdate", "-dateopt", "iso_8601").decode()
-        issued = openssl(
-            "req", "-x509", "-config", f"{pki}/openssl.cnf", "-newkey", "rsa:2048", "-noenc", "-quiet",
-            "-utf8", "-subj", subject(), "-CA", f"{pki}/ca.crt", "-CAkey", f"{pki}/ca.key",
-            "-not_before", re.sub(r"\D", "", start) + "Z",
-            "-not_after", time.strftime("%Y%m%d%H%M%SZ", time.gmtime(expires)),
-            "-keyout", "-", "-out", "-")
+        start = openssl("x509", "-in", "ca.crt", "-noout", "-startdate", cwd=pki).decode()
+        openssl("req", "-new", "-config", "openssl.cnf", "-newkey", "rsa:2048", "-noenc", "-utf8",
+                "-subj", subject(), "-keyout", "client.key", "-out", "client.csr", cwd=pki)
+        # -startdate and -enddate of ca work with openssl 3.0, the ones of req need 3.4
+        crt = openssl("ca", "-batch", "-config", "openssl.cnf", "-notext",
+                      "-startdate", asn1_time(ssl.cert_time_to_seconds(start.strip().removeprefix("notBefore="))),
+                      "-enddate", asn1_time(expires),
+                      "-in", "client.csr", cwd=pki)
+        with open(f"{pki}/client.key", "rb") as file:
+            key = file.read()
     finally:
-        os.remove(f"{pki}/ca.key")
+        shutil.rmtree(pki)
     ca_data, crt_data, key_data = (base64.b64encode(pem).decode() for pem in (
-        ca_crt, pem_block(issued, "CERTIFICATE"), pem_block(issued, "PRIVATE KEY")))
+        ca_crt, pem_block(crt, "CERTIFICATE"), pem_block(key, "PRIVATE KEY")))
     # the strings of JSON are YAML
     cluster, user, context = (json.dumps(name) for name in (CLUSTER, CLIENT, f"{CLIENT}@{CLUSTER}"))
     kubeconfig = f"""apiVersion: v1
@@ -540,7 +574,7 @@ def main():
     items = child_items()
     candidates = {}
     while True:
-        set_ready(child_sync(items, *kubeconfig_sync(candidates)))
+        set_ready(not KEEPS_KUBECONFIG or child_sync(items, *kubeconfig_sync(candidates)))
         time.sleep(PERIOD)
 
 

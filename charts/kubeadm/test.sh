@@ -2140,8 +2140,16 @@ parent_values=(-f kubeadm/overrides/test/pki-ca.yaml
 # the release the child would have of the same values
 "${HELM:-helm}" template kubeadm kubeadm -n kube-system "${parent_values[@]}" \
   --set manifests.deployment_child_lifecycle_manager=false > "${parent_dir}/release.yaml"
-"${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" \
-  --set manifests.secret_child_manifests=false > "${parent_dir}/kubeconfig-only.yaml"
+# the manager in the cluster itself, next to the anchors
+"${HELM:-helm}" template kubeadm kubeadm -n kube-system "${parent_values[@]}" \
+  --set manifests.secret_child_manifests=false > "${parent_dir}/in-release.yaml"
+kubeconfig_only=(--set manifests.secret_child_manifests=false)
+for gate in daemonset_masters daemonset_workers configmap_bin rbac_anchor etcd_service cronjob_cert_renewal \
+  job_cert_rotation helm_test; do
+  kubeconfig_only+=(--set "manifests.${gate}=false")
+done
+"${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" "${kubeconfig_only[@]}" \
+  > "${parent_dir}/kubeconfig-only.yaml"
 # $1 is the key of the Secret with the manifests of the child
 parent_child_manifests() {
   "${YQ:-yq}" "select(.kind == \"Secret\" and .metadata.name == \"kubeadm-service-child-manifests\") | .data[\"$1\"] | @base64d" \
@@ -2160,7 +2168,7 @@ for line in filter(str.strip, sys.stdin):
     files = {key: base64.b64decode(value) if kind == "Secret" else value.encode()
              for key, value in (item.get("data") or {}).items()}
     path = f"{root}/secrets/{name}"
-    if name.endswith("-phase-runner-template"):
+    if name.endswith("-phase-runner.tpl"):
         path = f"{root}/phase-runner-template"
     elif "-fs-" in name:
         path = f"{root}/fs/" + name.split("-fs-")[1]
@@ -2202,10 +2210,16 @@ parent_child_same() {
   release=$(parent_objects release.yaml)
   [ -n "${child}" ] && [ "${child}" = "${release}" ]
 }
-# the parent has only the archives for the child
+# the release $1 on the parent has only the archives for the manager
 parent_release_clean() {
-  [ "$(parent_objects parent.yaml | "${YQ:-yq}" -p=json -o=tsv '[.kind, .metadata.name]' | grep . | sort)" = \
+  [ "$(parent_objects "$1" | "${YQ:-yq}" -p=json -o=tsv '[.kind, .metadata.name]' | grep . | sort)" = \
     "$(printf '%s\t%s\n' Secret kubeadm-service-fs-all Secret kubeadm-service-fs-ctrl)" ]
+}
+# without the child manifests the release has the anchors, as without the manager
+parent_anchors_in_release() {
+  local anchors
+  anchors=$(parent_objects in-release.yaml)
+  [ -n "${anchors}" ] && [ "${anchors}" = "$(parent_objects release.yaml)" ]
 }
 # the manager builds the scripts Helm renders. $1 is the format of the archive,
 # the rest are helm arguments
@@ -2254,33 +2268,17 @@ EOF
 parent_script() {
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "${parent_dir}/manage_child_lifecycle.py"
 }
-# the script builds the kubeconfig for a CA followed by another one. The openssl
-# of the image has -not_before, -not_after and -quiet, the one here may not:
-# they are taken away and the dates are printed
+# the script builds the kubeconfig for a CA followed by another one, the
+# certificate is valid since the CA is
 parent_kubeconfig() {
-  local real name dir="${parent_dir}/kubeconfig"
-  real=$(command -v openssl)
-  mkdir -p "${dir}/bin"
-  cat > "${dir}/bin/openssl" << EOF
-#!/bin/bash
-args=()
-while [ \$# -gt 0 ]; do
-  case "\$1" in
-    -not_before|-not_after) echo "\$1 \$2" >> "${dir}/dates"; shift ;;
-    -quiet) ;;
-    *) args+=("\$1") ;;
-  esac
-  shift
-done
-exec "${real}" "\${args[@]}"
-EOF
-  chmod +x "${dir}/bin/openssl"
+  local name dir="${parent_dir}/kubeconfig"
+  mkdir -p "${dir}"
   for name in ca other; do
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "${dir}/${name}.key" -subj "/CN=${name}" -days 2 \
       -out "${dir}/${name}.crt" 2> /dev/null
   done
   cat "${dir}/ca.crt" "${dir}/other.crt" > "${dir}/both.crt"
-  PATH="${dir}/bin:${PATH}" python3 -B - "${parent_dir}" "${dir}" 2> /dev/null << 'EOF' || return 1
+  python3 -B - "${parent_dir}" "${dir}" 2> /dev/null << 'EOF' || return 1
 import sys
 sys.path.insert(0, sys.argv[1])
 import manage_child_lifecycle as manager
@@ -2290,7 +2288,7 @@ data = manager.kubeconfig_build(ca, "10.0.0.10:6443")
 for name in ("value", "expires"):
     open(f"{work}/{name}", "wb").write(data[name])
 EOF
-  [ ! -e "${dir}/pki/ca.key" ] || return 1
+  [ ! -e "${dir}/pki" ] || return 1
   [ "$("${YQ:-yq}" '.clusters[0].cluster.server + " " + .current-context' "${dir}/value")" = \
     "https://10.0.0.10:6443 kubeadm-parent-admin@kubernetes" ] || return 1
   "${YQ:-yq}" '.clusters[0].cluster.certificate-authority-data | @base64d' "${dir}/value" | diff -B - "${dir}/ca.crt" || return 1
@@ -2300,12 +2298,13 @@ EOF
   [ "$(openssl x509 -in "${dir}/client.crt" -noout -pubkey)" = "$(openssl pkey -in "${dir}/client.key" -pubout)" ] || return 1
   openssl x509 -in "${dir}/client.crt" -noout -subject -nameopt RFC2253 \
     | grep -qx "subject=CN=kubeadm-parent-admin,O=kubeadm:cluster-admins" || return 1
-  python3 - "${dir}" "$(openssl x509 -in "${dir}/ca.crt" -noout -startdate)" << 'EOF'
+  python3 - "${dir}" "$(openssl x509 -in "${dir}/ca.crt" -noout -startdate)" \
+    "$(openssl x509 -in "${dir}/client.crt" -noout -startdate -enddate)" << 'EOF'
 import ssl, sys, time
-dates = dict(line.split() for line in open(f"{sys.argv[1]}/dates"))
 expires = int(open(f"{sys.argv[1]}/expires").read())
-utc = lambda at: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(at))
-assert dates == {"-not_before": utc(ssl.cert_time_to_seconds(sys.argv[2].split("=")[1])), "-not_after": utc(expires)}
+dates = {name: ssl.cert_time_to_seconds(value) for name, value in
+         (line.split("=", 1) for line in sys.argv[3].splitlines())}
+assert dates == {"notBefore": ssl.cert_time_to_seconds(sys.argv[2].split("=", 1)[1]), "notAfter": expires}
 assert abs(expires - time.time() - 8760 * 3600) < 600
 EOF
 }
@@ -2346,19 +2345,44 @@ failure = ConnectionRefusedError()
 assert sync()
 EOF
 }
+# one pass of the manager without the kubeconfig: the scripts are built, no
+# other Secret is read
+parent_only_scripts() {
+  parent_manager_files "${parent_dir}/only-scripts.yaml" "${parent_dir}/only-scripts"
+  python3 -B - "${parent_dir}/only-scripts" > /dev/null << 'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import manage_child_lifecycle as manager
+manager.WORK, manager.MANIFESTS = f"{sys.argv[1]}/work", f"{sys.argv[1]}/manifests.json"
+manager.FS, manager.PHASE_RUNNER_TEMPLATE = f"{sys.argv[1]}/fs", f"{sys.argv[1]}/phase-runner-template"
+read, written, ready = [], [], []
+manager.secret_data = lambda name: read.append(name) or {}
+manager.secret_patch = lambda name, data: written.append(name)
+manager.set_ready = ready.append
+def stop(_):
+    raise StopIteration
+manager.time.sleep = stop
+try:
+    manager.main()
+except StopIteration:
+    pass
+assert read == written == ["kubeadm-service-phase-runner"] and ready == [False, True]
+EOF
+}
 parent_check "nothing by default" parent_absent
 parent_check "ca: tls secret" parent_eq parent.yaml Secret kubeadm-service-ca .type kubernetes.io/tls
 parent_check "ca: certificate" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.crt"] | @base64d' ca-crt-placeholder
 parent_check "ca: key" parent_eq parent.yaml Secret kubeadm-service-ca '.data["tls.key"] | @base64d' ca-key-placeholder
 parent_check "the kubeconfig secret without data" parent_eq parent.yaml Secret kubeadm-service-kubeconfig 'has("data")' false
 parent_check "the child gets what a release of the same values has" parent_child_same
-parent_check "nothing of the anchors on the parent" parent_release_clean
+parent_check "nothing of the anchors on the parent" parent_release_clean parent.yaml
+parent_check "the anchors are in the release without the child manifests" parent_anchors_in_release
 parent_check "the child gets the anchors in its own namespace" parent_eq manifests.yaml ServiceAccount kubeadm \
   .metadata.namespace kube-system
 parent_check "the child manifests don't start the rotation" parent_eq manifests.yaml Job \
   "$("${YQ:-yq}" .metadata.name "${parent_dir}/cert-rotation-orchestrator.yaml")" .kind ""
 parent_check "only the kubeconfig: no child manifests" parent_eq kubeconfig-only.yaml Secret kubeadm-service-child-manifests .kind ""
-parent_check "only the kubeconfig: no archives" parent_eq kubeconfig-only.yaml Secret kubeadm-service-fs-ctrl .kind ""
+parent_check "only the kubeconfig: nothing of the anchors on the parent" parent_release_clean kubeconfig-only.yaml
 parent_check "only the kubeconfig: the manager doesn't mount them" parent_eq kubeconfig-only.yaml Deployment kubeadm-service-child-lifecycle-manager \
   '.spec.template.spec.volumes | map(.name) | join(",")' bin,work
 parent_check "child lifecycle manager: the script" parent_script
@@ -2383,6 +2407,18 @@ parent_check "child lifecycle manager: reads only the ca secret" parent_eq paren
   '.rules[0].resourceNames | join(",")' kubeadm-service-ca
 parent_check "child lifecycle manager: writes only the kubeconfig secret" parent_eq parent.yaml Role kubeadm-service-child-lifecycle-manager \
   '(.rules[1].resourceNames | join(",")) + " " + (.rules[1].verbs | join(","))' "kubeadm-service-kubeconfig get,patch"
+# only the scripts: the manager has no access to the CA and the kubeconfig
+"${HELM:-helm}" template kubeadm kubeadm -n kube-system "${parent_values[@]}" --set phase_runner.built_by=manager \
+  --set manifests.secret_child_manifests=false --set manifests.secret_kubeconfig=false \
+  --set manifests.secret_ca_tls=false > "${parent_dir}/only-scripts.yaml"
+parent_check "only the scripts: no other secrets" parent_eq only-scripts.yaml Role kubeadm-service-child-lifecycle-manager \
+  '.rules | map(.resourceNames | join(",")) | join(" ")' kubeadm-service-phase-runner
+parent_check "only the scripts: ready without the kubeconfig" parent_only_scripts
+"${HELM:-helm}" template kubeadm kubeadm -n kube-system "${parent_values[@]}" --set phase_runner.built_by=none \
+  --set manifests.secret_child_manifests=false --set manifests.secret_kubeconfig=false \
+  --set manifests.secret_ca_tls=false > "${parent_dir}/idle.yaml"
+parent_check "built_by none without the kubeconfig: the manager has no access to the secrets" parent_eq idle.yaml \
+  Role kubeadm-service-child-lifecycle-manager '.rules | length' 0
 # the rendering fails with the message
 parent_fails() {
   local msg="$1" out

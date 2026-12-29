@@ -32,21 +32,30 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $fullname }}-child-lifecycle-manager
+{{- if or $envAll.Values.manifests.secret_kubeconfig (get $mainDict "managerBuildsScripts") }}
 rules:
+{{- else }}
+rules: []
+{{- end }}
+{{- if $envAll.Values.manifests.secret_kubeconfig }}
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: [{{ printf "%s-ca" $fullname | quote }}]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames:
-      - {{ $fullname }}-kubeconfig
+    resourceNames: [{{ printf "%s-kubeconfig" $fullname | quote }}]
+    verbs: ["get", "patch"]
+{{- end }}
 {{- if get $mainDict "managerBuildsScripts" }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
 {{- range $name, $_ := get $mainDict "phaseRunnerSecrets" }}
       - {{ $name }}
 {{- end }}
-{{- end }}
     verbs: ["get", "patch"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

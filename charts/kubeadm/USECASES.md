@@ -563,22 +563,33 @@ Only one release may manage the cluster. The manager checks it: while the cluste
 
 **Pivot:**
 
-1. Leave only the kubeconfig to the release in the parent. Add to `on-parent.yaml`:
+1. Leave only the kubeconfig to the release in the parent. Write `kubeconfig-only.yaml`:
 
    ```yaml
    manifests:
+     # the manager doesn't apply the anchors to the child
      secret_child_manifests: false
+     # and the release doesn't install them in the parent
+     daemonset_masters: false
+     daemonset_workers: false
+     configmap_bin: false
+     rbac_anchor: false
+     etcd_service: false
+     cronjob_cert_renewal: false
+     job_cert_rotation: false
+     helm_test: false
    ```
 
-   (one more line of the `manifests` which are there), then apply it:
+   then apply it after `on-parent.yaml`:
 
    ```bash
-   helm upgrade ${ARGS} -f values-pki.yaml -f on-parent.yaml --namespace child
+   helm upgrade ${ARGS} -f values-pki.yaml -f on-parent.yaml -f kubeconfig-only.yaml \
+     --namespace child
    ```
 
    The anchors stay in the child as they are.
 
-2. Install the release in the child, with the same values except `on-parent.yaml`. It takes over the objects the manager has created:
+2. Install the release in the child, with the same values except `on-parent.yaml` and `kubeconfig-only.yaml`. It takes over the objects the manager has created:
 
    ```bash
    helm --kubeconfig child.conf upgrade --install ${ARGS} -f values-pki.yaml \
@@ -605,7 +616,7 @@ If the release stays, new CAs go to both releases, to the one in the child first
      --cascade foreground --wait --timeout 15m
    ```
 
-2. Remove `secret_child_manifests: false` from `on-parent.yaml` and apply it in the parent with the values the child has now:
+2. Apply the release in the parent without `kubeconfig-only.yaml`, with the values the child has now:
 
    ```bash
    helm upgrade ${ARGS} -f values-pki.yaml -f on-parent.yaml --namespace child

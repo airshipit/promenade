@@ -27,7 +27,12 @@ limitations under the License.
 {{- $mainDict := index . 1 -}}
 {{- $fullname := include "kubeadm.fullname" $envAll -}}
 {{- $labels := tuple $envAll "kubernetes" "kubernetes-kubeadm-child-lifecycle-manager" | include "kubeadm.labels" -}}
-{{- range $gate := list "secret_ca_tls" "secret_kubeconfig" "rbac_child_lifecycle_manager" -}}
+{{/* the manager needs the kubeconfig only to keep it or to manage the child */}}
+{{- $gates := list "rbac_child_lifecycle_manager" -}}
+{{- if or $envAll.Values.manifests.secret_kubeconfig $envAll.Values.manifests.secret_child_manifests -}}
+{{- $gates = concat $gates (list "secret_kubeconfig" "secret_ca_tls") -}}
+{{- end -}}
+{{- range $gate := $gates -}}
 {{- if not (get $envAll.Values.manifests $gate) -}}
 {{- fail (printf "manifests.deployment_child_lifecycle_manager needs manifests.%s" $gate) -}}
 {{- end -}}
@@ -139,7 +144,7 @@ spec:
 {{- if get $mainDict "managerBuildsScripts" }}
         - name: phase-runner-template
           secret:
-            secretName: {{ $fullname }}-phase-runner-template
+            secretName: {{ $fullname }}-phase-runner.tpl
             defaultMode: 0444
 {{- end }}
         - name: work

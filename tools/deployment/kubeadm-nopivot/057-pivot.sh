@@ -40,11 +40,18 @@ test -n "${ANCHORS}"
 test -n "${CONTROL_PLANE}"
 
 # the pivot: the release on the parent only keeps the kubeconfig, the anchors
-# stay in the child
-sed 's/^manifests:$/&\n  secret_child_manifests: false/' "${ON_PARENT_VALUES}" > "${WORK_DIR}/kubeconfig-only.yaml"
+# stay in the child and aren't installed on the parent
+{
+  sed '/^  job_cert_rotation:/d' "${ON_PARENT_VALUES}"
+  for gate in secret_child_manifests daemonset_masters daemonset_workers configmap_bin rbac_anchor \
+    etcd_service cronjob_cert_renewal job_cert_rotation helm_test; do
+    echo "  ${gate}: false"
+  done
+} > "${WORK_DIR}/kubeconfig-only.yaml"
 values_secret on-parent "${WORK_DIR}/kubeconfig-only.yaml"
 reconcile kubeadm 15m
 test -z "$(parent -n "${NAMESPACE}" get secret kubeadm-service-child-manifests --ignore-not-found -o name)"
+test -z "$(parent -n "${NAMESPACE}" get daemonsets -o name)"
 child_kubeconfig
 test "$(anchors)" = "${ANCHORS}"
 

@@ -89,6 +89,10 @@ reconcile_airship_takeover() {
     touch "${RECONCILE_DIR}/airship-migration"
 {{- end }}
   fi
+{{- if $envAll.Values.deprecated.airship_migration.enabled }}
+  # for reconcile_wait_node_bootstrapped: only a restart of kubelet sets it
+  [ -n "$(node_info_field "$1" kubelet_applied)" ] || node_info_update kubelet_applied unknown #!needs: node_info_update
+{{- end }}
 }
 
 #!define: reconcile_align_kubeadm_etcd_configs
