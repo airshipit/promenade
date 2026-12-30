@@ -2134,7 +2134,7 @@ parent_values=(-f kubeadm/overrides/test/pki-ca.yaml
   --set kubeconfig.controlPlaneEndpoint=10.0.0.10:6443 --set manifests.secret_ca_tls=true
   --set manifests.secret_kubeconfig=true --set manifests.deployment_child_lifecycle_manager=true
   --set manifests.rbac_child_lifecycle_manager=true --set manifests.job_cert_rotation=true
-  --set manifests.etcd_service=true)
+  --set manifests.etcd_service=true --set manifests.secret_child_manifests=true)
 "${HELM:-helm}" template kubeadm kubeadm > "${parent_dir}/default.yaml"
 "${HELM:-helm}" template kubeadm kubeadm -n parent-ns "${parent_values[@]}" > "${parent_dir}/parent.yaml"
 # the release the child would have of the same values

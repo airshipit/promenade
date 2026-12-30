@@ -9,6 +9,7 @@ phase_runner:
 manifests:
   secret_tools: true
   deployment_child_lifecycle_manager: true
+  secret_child_manifests: true
   secret_kubeconfig: true
   rbac_child_lifecycle_manager: true
   secret_ca_tls: true

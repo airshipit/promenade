@@ -487,11 +487,14 @@ The parent has to reach the control plane endpoint of the child, so the child ne
    manifests:
      # remove it if you do not run ssh-bootstrap.sh in step 4
      secret_tools: true
-     deployment_child_lifecycle_manager: true
-     secret_kubeconfig: true
-     rbac_child_lifecycle_manager: true
-     secret_ca_tls: true
      job_cert_rotation: true
+     deployment_child_lifecycle_manager: true
+     rbac_child_lifecycle_manager: true
+     secret_kubeconfig: true
+     secret_ca_tls: true
+     # the main switch to No-Pivot: the anchors go to the child, not to the
+     # parent. Needs the four gates of the manager above
+     secret_child_manifests: true
    ```
 
 3. Install the release in the parent, in a namespace of the child:
@@ -596,6 +599,19 @@ Only one release may manage the cluster. The manager checks it: while the cluste
      --set manifests.job_cert_rotation=true \
      --namespace kube-system --take-ownership --force-conflicts
    ```
+
+   Optional: let the cluster keep the bootstrap scripts of its own nodes, to redeploy a node without the parent. Add to the values of this release:
+
+   ```yaml
+   phase_runner:
+     # none, the default: no scripts
+     built_by: manager
+   manifests:
+     deployment_child_lifecycle_manager: true
+     rbac_child_lifecycle_manager: true
+   ```
+
+   The scripts are in the same Secrets as in the parent, in `kube-system`.
 
 3. Check it:
 

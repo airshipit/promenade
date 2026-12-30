@@ -42,7 +42,7 @@ test -n "${CONTROL_PLANE}"
 # the pivot: the release on the parent only keeps the kubeconfig, the anchors
 # stay in the child and aren't installed on the parent
 {
-  sed '/^  job_cert_rotation:/d' "${ON_PARENT_VALUES}"
+  sed -e '/^  job_cert_rotation:/d' -e '/^  secret_child_manifests:/d' "${ON_PARENT_VALUES}"
   for gate in secret_child_manifests daemonset_masters daemonset_workers configmap_bin rbac_anchor \
     etcd_service cronjob_cert_renewal job_cert_rotation helm_test; do
     echo "  ${gate}: false"
